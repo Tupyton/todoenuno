@@ -16,7 +16,7 @@ La versión para Windows añade lo que un navegador no puede hacer por sí solo:
 - Transcribir audio o video a texto o subtítulos (whisper.cpp), aumentar la resolución de imágenes (Real-ESRGAN) y comprimir PDF conservando el texto (Ghostscript). Estos programas y modelos no vienen en el instalador: la app descarga cada uno la primera vez que se usa, desde el release `componentes`, y comprueba su SHA-256.
 - Aviso al abrirse cuando hay una versión nueva.
 
-Quitar el fondo (ONNX Runtime) funciona en las tres versiones, en el propio dispositivo. El modelo se descarga la primera vez que se usa: en Windows y Android desde el release `componentes`, y en el sitio desde el mismo sitio (lo prepara `scripts/web-components.mjs` al publicar).
+Quitar el fondo (ONNX Runtime) funciona en las tres versiones, en el propio dispositivo. El modelo se descarga la primera vez que se usa: en Windows y Android desde el release `componentes`, y en el sitio desde copias públicas en Hugging Face, comprobando su SHA-256 (ONNX Runtime llega desde jsDelivr).
 
 En los navegadores basados en Chromium y en la app, las herramientas pueden procesar todos los archivos de una carpeta.
 

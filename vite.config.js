@@ -14,7 +14,7 @@ const brotliWasm = (server) => {
 const WASM = '/ffmpeg/ffmpeg-core.wasm';
 // Only needed by the archive extractor: cached the first time it is used, not on every visit.
 const ARCHIVE_WASM = '/libarchive/libarchive.wasm';
-// ONNX Runtime's version names the service worker's cache for it.
+// The website loads ONNX Runtime from a CDN at the version installed here (src/tools/extras.js).
 const ORT_VERSION = JSON.parse(readFileSync('node_modules/onnxruntime-web/package.json', 'utf8')).version;
 
 function walk(dir) {
@@ -46,9 +46,7 @@ function serviceWorker() {
 const FFMPEG = 'todoenuno-ffmpeg-0.12.10';
 // Kept across deploys, like FFMPEG: the metadata engine (src/lib/exiftool.js) caches its wasm there.
 const EXIFTOOL = 'todoenuno-exiftool';
-// "Quitar fondo" (scripts/web-components.mjs): ONNX Runtime, named by its version, and the model,
-// which never changes. Kept across deploys so the 60 MB are downloaded once.
-const COMPONENTS = ${JSON.stringify(`todoenuno-ort-${ORT_VERSION}`)};
+// "Quitar fondo" keeps its model here itself (src/tools/extras.js); it is not this deploy's to delete.
 const MODEL = 'todoenuno-silueta';
 const FILES = ${JSON.stringify(files)};
 
@@ -60,7 +58,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => ![CACHE, FFMPEG, EXIFTOOL, COMPONENTS, MODEL].includes(key)).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => ![CACHE, FFMPEG, EXIFTOOL, MODEL].includes(key)).map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });
@@ -80,8 +78,6 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== location.origin) return;
   if (url.pathname === ${JSON.stringify(WASM)}) event.respondWith(cached(request, FFMPEG));
-  else if (url.pathname === '/components/silueta.onnx') event.respondWith(cached(request, MODEL));
-  else if (url.pathname.startsWith('/components/ort/')) event.respondWith(cached(request, COMPONENTS));
   else if (request.mode === 'navigate') event.respondWith(cached(request, CACHE, '/'));
   else event.respondWith(cached(request, CACHE));
 });
@@ -95,7 +91,7 @@ const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
 
 export default defineConfig({
   // The app's version, which the Android app compares with the latest release.
-  define: { __APP_VERSION__: JSON.stringify(version) },
+  define: { __APP_VERSION__: JSON.stringify(version), __ORT_VERSION__: JSON.stringify(ORT_VERSION) },
   // @ffmpeg/ffmpeg starts its own module worker; pre-bundling breaks that worker's URL.
   optimizeDeps: { exclude: ['@ffmpeg/ffmpeg'] },
   // The worker loads the ESM build of ffmpeg-core with a dynamic import.

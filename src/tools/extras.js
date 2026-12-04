@@ -57,14 +57,22 @@ async function androidModel(progress) {
 }
 
 const SILUETA_SIZE = 44173029; // bytes, for the progress bar when the server does not say
-
 /**
- * The website serves the model itself (scripts/web-components.mjs). It is read here with progress,
- * which loading it by address would not give; the browser keeps it cached for the next time.
+ * On the website, which is published as a small upload, the model comes from public copies of the same
+ * file on Hugging Face (the second if the first fails), and is used only if its SHA-256 matches.
  */
-async function webModel(progress) {
-  const response = await fetch('/components/silueta.onnx');
-  if (!response.ok) throw new Error('No se pudo descargar el modelo para quitar el fondo. Revisa la conexión.');
+const SILUETA_MIRRORS = [
+  'https://huggingface.co/tomjackson2023/rembg/resolve/main/silueta.onnx',
+  'https://huggingface.co/jellybox/silueta/resolve/main/silueta_320.onnx',
+];
+// Kept in the browser after the first download, so the 44 MB come once.
+const MODEL_CACHE = 'todoenuno-silueta';
+// ONNX Runtime from the npm package, at the version this app is built with.
+const ORT_CDN = `https://cdn.jsdelivr.net/npm/onnxruntime-web@${__ORT_VERSION__}/dist/`;
+
+async function download(url, progress) {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const total = Number(response.headers.get('content-length')) || SILUETA_SIZE;
   const reader = response.body.getReader();
   const chunks = [];
@@ -85,6 +93,30 @@ async function webModel(progress) {
   return bytes;
 }
 
+const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
+
+async function webModel(progress) {
+  let cache = null;
+  try {
+    cache = await caches.open(MODEL_CACHE);
+    const hit = await cache.match(SILUETA.file);
+    if (hit) return new Uint8Array(await hit.arrayBuffer());
+  } catch {
+    // Without Cache Storage the model is downloaded each visit.
+  }
+  for (const url of SILUETA_MIRRORS) {
+    try {
+      const bytes = await download(url, progress);
+      if (hex(await crypto.subtle.digest('SHA-256', bytes)) !== SILUETA.sha256) continue;
+      await cache?.put(SILUETA.file, new Response(bytes)).catch(() => {});
+      return bytes;
+    } catch {
+      // Next copy.
+    }
+  }
+  throw new Error('No se pudo descargar el modelo para quitar el fondo. Revisa la conexión.');
+}
+
 /** The model (its address, or its bytes on the website), after downloading it if needed. */
 async function modelUrl(progress) {
   if (ANDROID) return androidModel(progress);
@@ -94,8 +126,8 @@ async function modelUrl(progress) {
 }
 
 async function model(url) {
-  // Served by the app from the downloaded component, so the address is only known at run time.
-  const folder = new URL('/components/ort/', location.href).href;
+  // The apps serve it from their own files (on Windows a downloaded component); the website from a CDN.
+  const folder = DESKTOP || ANDROID ? new URL('/components/ort/', location.href).href : ORT_CDN;
   const ort = await import(/* @vite-ignore */ `${folder}ort.wasm.min.mjs`);
   ort.env.wasm.wasmPaths = folder;
   // One thread needs no cross-origin isolation, which this local page does not have.
@@ -359,7 +391,7 @@ export default [
       ? 'Usa bastante batería y procesador durante unos segundos por imagen; mejor con el teléfono cargado. La primera vez descarga 44 MB; después funciona sin conexión. El resultado es un PNG transparente.'
       : DESKTOP
         ? 'Funciona sin conexión. La primera vez descarga 48 MB. El resultado es un PNG transparente.'
-        : 'La imagen no sale de tu equipo. La primera vez descarga unos 60 MB, que el navegador guarda para las siguientes. El resultado es un PNG transparente.',
+        : 'La imagen no sale de tu equipo. La primera vez descarga unos 50 MB, que el navegador guarda para las siguientes. El resultado es un PNG transparente.',
     action: 'Quitar fondo',
     run: removeBackground,
   },
@@ -376,7 +408,7 @@ export default [
     ],
     note: ANDROID
       ? 'Quitar el fondo descarga 44 MB la primera vez. Para añadirlos a WhatsApp elige entre 3 y 30 fotos; WhatsApp no acepta paquetes más pequeños.'
-      : `Quitar el fondo descarga ${DESKTOP ? 48 : 60} MB la primera vez. La app de Android de TodoEnUno también los añade a WhatsApp como paquete.`,
+      : `Quitar el fondo descarga ${DESKTOP ? 48 : 50} MB la primera vez. La app de Android de TodoEnUno también los añade a WhatsApp como paquete.`,
     action: 'Crear stickers',
     folder: false,
     run: makeStickers,
