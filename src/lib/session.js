@@ -125,3 +125,25 @@ export function draft(name) {
 function clearDraft() {
   return tx('readwrite', (s) => s.clear());
 }
+
+// Chromium, Safari and Firefox word a module that cannot be fetched differently.
+const MISSING_PART = /dynamically imported module|Importing a module script failed|module script/i;
+
+/**
+ * When `error` says a part of the page could not be fetched, which happens to a page opened before a
+ * new version was published (the site then no longer has the old parts), reloads it once onto the new
+ * version and returns true. The open tool and its files come back after the reload.
+ */
+export function reloadForUpdate(error) {
+  if (!MISSING_PART.test(String(error?.message || error || ''))) return false;
+  try {
+    // Missing again right after reloading is a real failure, which the tool shows.
+    if (Date.now() - (Number(sessionStorage.getItem('reloaded-at')) || 0) < 30_000) return false;
+    sessionStorage.setItem('reloaded-at', String(Date.now()));
+    sessionStorage.setItem('updated', '1');
+  } catch {
+    return false;
+  }
+  location.reload();
+  return true;
+}

@@ -1,6 +1,6 @@
 import { ANDROID } from './env.js';
 import { canShare, saveFile, shareFile } from './lib/platform.js';
-import { draft, newId } from './lib/session.js';
+import { draft, newId, reloadForUpdate } from './lib/session.js';
 import { h, formatBytes, clamp, base, ext } from './ui.js';
 
 const PDF_PAGES = 12; // pages drawn in a PDF preview
@@ -600,7 +600,7 @@ function buildTool(tool, root, store, saved) {
       keep(result);
       setStatus('');
     } catch (error) {
-      if (mine !== token) return;
+      if (mine !== token || reloadForUpdate(error)) return;
       console.error(error);
       out.clear();
       keep(null);

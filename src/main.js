@@ -1,7 +1,7 @@
 import './style.css';
 import { ANDROID, ANDROID_DOWNLOAD, APP_VERSION, DESKTOP, WINDOWS_DOWNLOAD, WINDOWS_PORTABLE } from './env.js';
 import { categoryIcon, lockIcon, toolIcon, uiIcon } from './icons.js';
-import { rememberTool, startSession } from './lib/session.js';
+import { reloadForUpdate, rememberTool, startSession } from './lib/session.js';
 import { addRecent, favorites, recents, saveTheme, toggleFavorite } from './store.js';
 import { tools, categories } from './tools/index.js';
 import { renderTool } from './tool-page.js';
@@ -262,7 +262,32 @@ async function receiveShares() {
   });
 }
 
+// A page opened before a new version was published asks for parts the site no longer has: it reloads
+// onto the new version (see reloadForUpdate). Vite reports its own imports with this event.
+window.addEventListener('vite:preloadError', (event) => {
+  if (reloadForUpdate(event.payload)) event.preventDefault();
+});
+window.addEventListener('unhandledrejection', (event) => reloadForUpdate(event.reason));
+
+/** After that reload, a short note so the user knows why the page changed and repeats the last step. */
+function updatedNotice() {
+  try {
+    if (sessionStorage.getItem('updated') !== '1') return;
+    sessionStorage.removeItem('updated');
+  } catch {
+    return;
+  }
+  const bar = h(
+    'div',
+    { class: 'update-bar', role: 'status' },
+    h('span', {}, 'TodoEnUno se actualizó a la versión nueva. Repite el último paso.'),
+    h('button', { type: 'button', class: 'icon', title: 'Cerrar', 'aria-label': 'Cerrar', onclick: () => bar.remove() }, '✕'),
+  );
+  document.body.prepend(bar);
+}
+
 themeToggle();
+updatedNotice();
 window.addEventListener('hashchange', route);
 // After Android closed the app in the background, it reopens in the tool the user was in.
 startSession().then((id) => {
