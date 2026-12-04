@@ -4,55 +4,114 @@ import { draft, newId, reloadForUpdate } from './lib/session.js';
 import { h, formatBytes, clamp, base, ext } from './ui.js';
 
 const PDF_PAGES = 30; // pages in a PDF preview's row of thumbnails
-const PDF_THUMB = 72; // CSS px, width of each thumbnail
-const PDF_PAGE = 620; // CSS px, widest the page itself is shown
+const PDF_THUMB = 96; // CSS px, width of each thumbnail
 // One preview is drawn at a time, so splitting a long PDF does not open dozens of documents at once.
 let pdfQueue = Promise.resolve();
+const queue = (work) => (pdfQueue = pdfQueue.then(work).catch(() => {}));
 
 const isPdf = (file) => file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
 
 /**
- * A PDF as it will come out: one page shown large enough to read, and a row of thumbnails to pick
- * another. Drawn when it scrolls into view.
+ * Full-screen viewer for the pages of a PDF, opened from a preview's thumbnails: one page fitted to the
+ * screen, previous/next (buttons, arrow keys or a swipe), and a tap to zoom in and scroll.
+ */
+let viewer = null;
+function pdfViewer() {
+  if (viewer) return viewer;
+  let blob = null;
+  let total = 0;
+  let current = 1;
+  let startX = null;
+  const stage = h('div', { class: 'viewer-stage' });
+  const counter = h('span', { class: 'viewer-count' });
+  const button = (label, title, onclick) => h('button', { type: 'button', class: 'icon viewer-btn', title, 'aria-label': title, onclick }, label);
+  const prev = button('‹', 'Página anterior', () => go(current - 1));
+  const next = button('›', 'Página siguiente', () => go(current + 1));
+  const dialog = h(
+    'dialog',
+    { class: 'viewer', 'aria-label': 'Vista previa del PDF' },
+    h('div', { class: 'viewer-bar' }, counter, button('✕', 'Cerrar', () => dialog.close())),
+    stage,
+    h('div', { class: 'viewer-nav' }, prev, next),
+  );
+  // A tap on the dark area around the page closes it, as in a photo viewer.
+  dialog.addEventListener('click', (e) => e.target === stage && dialog.close());
+  dialog.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft') go(current - 1);
+    if (e.key === 'ArrowRight') go(current + 1);
+  });
+  stage.addEventListener('pointerdown', (e) => (startX = e.pointerType === 'touch' && !stage.classList.contains('zoom') ? e.clientX : null));
+  stage.addEventListener('pointerup', (e) => {
+    if (startX === null) return;
+    const dx = e.clientX - startX;
+    startX = null;
+    if (Math.abs(dx) > 60) go(current + (dx < 0 ? 1 : -1));
+  });
+  dialog.addEventListener('close', () => {
+    stage.replaceChildren();
+    blob = null;
+  });
+
+  function go(n) {
+    if (!blob || n < 1 || n > total) return;
+    current = n;
+    counter.textContent = `Página ${n} de ${total}`;
+    prev.disabled = n === 1;
+    next.disabled = n === total;
+    stage.classList.remove('zoom');
+    stage.replaceChildren(h('p', { class: 'muted' }, 'Cargando…'));
+    const dpr = window.devicePixelRatio || 1;
+    // Sharp enough to zoom in twice on the screen it is shown on.
+    const width = Math.min(3000, Math.round(Math.max(stage.clientWidth, 320) * dpr * 2));
+    const shown = blob;
+    queue(async () => {
+      const { pdfPictures } = await import('./lib/pdf.js');
+      const { canvases } = await pdfPictures(shown, () => [{ n, width }]);
+      if (blob !== shown || current !== n) return;
+      const [canvas] = canvases;
+      canvas.title = 'Toca para acercar';
+      canvas.addEventListener('click', () => stage.classList.toggle('zoom'));
+      stage.replaceChildren(canvas);
+    });
+  }
+
+  document.body.append(dialog);
+  viewer = {
+    open(file, pages, n) {
+      blob = file;
+      total = pages;
+      dialog.showModal();
+      go(n);
+    },
+  };
+  return viewer;
+}
+
+/**
+ * A PDF as it will come out: a row of its pages, small so it takes little room on a phone. A tap opens
+ * a page full screen to read it. Drawn when it scrolls into view.
  */
 function pdfPreview(blob) {
   const dpr = window.devicePixelRatio || 1;
   const info = h('p', { class: 'muted' }, 'Cargando vista previa…');
-  const page = h('div', { class: 'pdf-big' });
   const strip = h('div', { class: 'pdf-strip' });
-  const el = h('div', { class: 'pdf-preview' }, info, page, strip);
-  let current = 1;
-  const pageWidth = () => Math.round(Math.min(PDF_PAGE, el.clientWidth || PDF_PAGE) * dpr);
-  const queue = (work) => (pdfQueue = pdfQueue.then(() => (el.isConnected ? work() : null)).catch(() => {}));
-
-  function show(n) {
-    current = n;
-    strip.querySelectorAll('.pdf-page').forEach((f, i) => f.classList.toggle('selected', i + 1 === n));
-    queue(async () => {
-      const { pdfPictures } = await import('./lib/pdf.js');
-      const { canvases } = await pdfPictures(blob, () => [{ n, width: pageWidth() }]);
-      if (current === n) page.replaceChildren(canvases[0]);
-    });
-  }
+  const el = h('div', { class: 'pdf-preview' }, info, strip);
 
   const load = () =>
     queue(async () => {
+      if (!el.isConnected) return;
       try {
         const { pdfPictures } = await import('./lib/pdf.js');
-        const { total, canvases } = await pdfPictures(blob, (count) => [
-          { n: 1, width: pageWidth() },
-          // A single page needs no row to choose from.
-          ...(count > 1 ? Array.from({ length: Math.min(count, PDF_PAGES) }, (_, i) => ({ n: i + 1, width: PDF_THUMB * dpr })) : []),
-        ]);
-        const [first, ...thumbs] = canvases;
+        const { total, canvases } = await pdfPictures(blob, (count) =>
+          Array.from({ length: Math.min(count, PDF_PAGES) }, (_, i) => ({ n: i + 1, width: PDF_THUMB * dpr })),
+        );
         const count = `${total} ${total === 1 ? 'página' : 'páginas'}`;
-        info.textContent = total > PDF_PAGES ? `${count} · se pueden ver las primeras ${PDF_PAGES}` : count;
-        page.replaceChildren(first);
+        info.textContent = `${count} · toca una para verla en grande${total > PDF_PAGES ? ` (se muestran las primeras ${PDF_PAGES})` : ''}`;
         strip.replaceChildren(
-          ...thumbs.map((canvas, i) =>
+          ...canvases.map((canvas, i) =>
             h(
               'button',
-              { type: 'button', class: i ? 'pdf-page' : 'pdf-page selected', title: `Ver la página ${i + 1}`, onclick: () => show(i + 1) },
+              { type: 'button', class: 'pdf-page', title: `Ver la página ${i + 1}`, onclick: () => pdfViewer().open(blob, total, i + 1) },
               canvas,
               h('span', {}, String(i + 1)),
             ),
