@@ -62,7 +62,7 @@ function outlineFor(colour) {
   return light > 110 ? '#000' : '#fff';
 }
 
-function renderMeme(root) {
+function renderMeme(root, keep) {
   let file = null;
   let picture = null;
   // Drawn in order: the last one is on top. Text: { text, x, y, anchor, size, colour }. Sticker: { img, name, x, y, size }.
@@ -138,9 +138,23 @@ function renderMeme(root) {
     }
   }
 
+  let saving;
+  /** Keeps the texts and pictures on the photo, so they come back after Android restarts the app. */
+  function remember() {
+    clearTimeout(saving);
+    saving = setTimeout(() => {
+      keep?.save({
+        layers: layers.map(({ text, x, y, anchor, size, colour, placeholder, file, name }) =>
+          file ? { file, name, x, y, size } : { text, x, y, anchor, size, colour, placeholder },
+        ),
+      });
+    }, 300);
+  }
+
   function changed() {
     out.clear();
     draw();
+    remember();
   }
 
   function select(layer) {
@@ -173,6 +187,7 @@ function renderMeme(root) {
           layer.row.remove();
           select(selected === layer ? null : selected);
           out.clear();
+          remember();
         },
       },
       '✕',
@@ -183,6 +198,7 @@ function renderMeme(root) {
           type: 'text',
           placeholder: layer.placeholder || 'Texto',
           'aria-label': layer.placeholder || 'Texto',
+          value: layer.text,
           onfocus: () => select(layer),
           oninput(event) {
             layer.text = event.target.value;
@@ -192,6 +208,7 @@ function renderMeme(root) {
     layer.row = h('li', { onclick: () => select(layer) }, body, remove);
     layers.push(layer);
     list.append(layer.row);
+    remember();
     return layer;
   }
 
@@ -207,7 +224,7 @@ function renderMeme(root) {
       if (!chosen) return;
       try {
         const img = await loadImage(chosen);
-        select(add({ img, name: chosen.name, x: canvas.width / 2, y: canvas.height / 2, size: STICKER_SIZE[2] }));
+        select(add({ img, file: chosen, name: chosen.name, x: canvas.width / 2, y: canvas.height / 2, size: STICKER_SIZE[2] }));
         out.clear();
       } catch (error) {
         status.classList.add('error');
@@ -282,6 +299,20 @@ function renderMeme(root) {
   const drop = () => (drag = null);
   canvas.addEventListener('pointerup', drop);
   canvas.addEventListener('pointercancel', drop);
+
+  keep?.onRestore(async (saved) => {
+    if (!picture || !saved?.layers) return;
+    layers = [];
+    list.replaceChildren();
+    for (const layer of saved.layers) {
+      try {
+        add(layer.file ? { ...layer, img: await loadImage(layer.file) } : layer);
+      } catch {
+        // A picture that cannot be read is left out.
+      }
+    }
+    select(layers[0] || null);
+  });
 
   const zone = fileZone({ accept: 'image/*', preview: false }, async ([chosen]) => {
     editor.hidden = save.hidden = canvas.hidden = true;
@@ -372,7 +403,7 @@ function imageStage(onLoad, hint) {
   return { canvas, status, zone, point };
 }
 
-function renderCensor(root) {
+function renderCensor(root, keep) {
   let file = null;
   let origin = null;
   let before = null;
@@ -437,6 +468,16 @@ function renderCensor(root) {
     if (undo.length > 5) undo.shift();
     censor(x, y, w, ht);
     out.clear();
+    remember();
+  });
+
+  /** Keeps the censored picture, so the hidden areas come back after Android restarts the app. */
+  async function remember() {
+    if (keep) keep.save({ picture: await encode(canvas, 'image/png') });
+  }
+  keep?.onRestore(async (saved) => {
+    if (!file || !saved?.picture) return;
+    ctx.drawImage(await loadImage(saved.picture), 0, 0);
   });
 
   const actions = h(
@@ -449,7 +490,9 @@ function renderCensor(root) {
         class: 'btn',
         onclick() {
           const last = undo.pop();
-          if (last) ctx.putImageData(last, 0, 0);
+          if (!last) return;
+          ctx.putImageData(last, 0, 0);
+          remember();
         },
       },
       'Deshacer',
@@ -507,7 +550,7 @@ function palette(ctx, width, height, count = 6) {
   return colours;
 }
 
-function renderColours(root) {
+function renderColours(root, keep) {
   const picked = h('div', { class: 'swatches' });
   const common = h('div', { class: 'swatches' });
   const swatch = ([r, g, b]) => {
@@ -540,8 +583,13 @@ function renderColours(root) {
   stage.canvas.addEventListener('pointerdown', (event) => {
     const [x, y] = stage.point(event);
     const [r, g, b] = stage.canvas.getContext('2d').getImageData(x, y, 1, 1).data;
-    picked.replaceChildren(h('strong', {}, 'Color elegido'), swatch([r, g, b]));
+    pick([r, g, b]);
   });
+  function pick(rgb) {
+    picked.replaceChildren(h('strong', {}, 'Color elegido'), swatch(rgb));
+    keep?.save({ rgb });
+  }
+  keep?.onRestore((saved) => saved?.rgb && !stage.canvas.hidden && pick(saved.rgb));
   root.append(stage.zone.el, stage.canvas, stage.status, picked, common);
   return () => stage.zone.destroy();
 }

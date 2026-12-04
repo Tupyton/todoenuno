@@ -182,7 +182,7 @@ export default [
     name: 'Dividir PDF',
     desc: 'Separa un PDF en varios archivos.',
     action: 'Dividir',
-    fields: [pagesField('Rangos (un archivo por cada uno)', 'Vacío = un archivo por página.')],
+    fields: [pagesField('Rangos (un archivo por cada uno)', 'Vacío = un archivo por página. Antes de guardar ves cada PDF y puedes cambiarle el nombre.')],
     run: split,
   }),
   pdf({

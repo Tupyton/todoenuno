@@ -275,7 +275,7 @@ function beep() {
   setTimeout(() => ctx.close(), 2000);
 }
 
-function renderClock(root) {
+function renderClock(root, keep) {
   // Elapsed time comes from timestamps, so it stays right when the tab sleeps in the background.
   let startedAt = null;
   let accumulated = 0;
@@ -294,7 +294,30 @@ function renderClock(root) {
   const display = h('output', { class: 'big clock' });
   const lapList = h('ol', { class: 'laps' });
   const toggle = h('button', { type: 'button', class: 'btn primary', onclick: startStop }, 'Iniciar');
-  const lap = h('button', { type: 'button', class: 'btn', onclick: () => lapList.prepend(h('li', {}, `Vuelta ${++laps}: ${clock(elapsed(), true)}`)) }, 'Vuelta');
+  const lap = h(
+    'button',
+    {
+      type: 'button',
+      class: 'btn',
+      onclick() {
+        lapList.prepend(h('li', {}, `Vuelta ${++laps}: ${clock(elapsed(), true)}`));
+        remember();
+      },
+    },
+    'Vuelta',
+  );
+  // Kept as timestamps, so a stopwatch or timer keeps counting while Android has the app closed.
+  const remember = () =>
+    keep?.save({ startedAt, accumulated, timerEnd, remaining, laps: [...lapList.children].map((li) => li.textContent).reverse() });
+  keep?.onRestore((saved) => {
+    if (!saved) return;
+    ({ startedAt, accumulated, timerEnd, remaining } = saved);
+    laps = saved.laps.length;
+    lapList.replaceChildren(...saved.laps.map((text) => h('li', {}, text)).reverse());
+    toggle.textContent = running() ? 'Pausar' : accumulated || (isTimer() && timerEnd === null && remaining > 0 && remaining < total()) ? 'Continuar' : 'Iniciar';
+    paint();
+  });
+  const total = () => (Number(minutes.value) * 60 + Number(seconds.value)) * 1000;
   const isTimer = () => mode.value === 'timer';
   const running = () => startedAt !== null || timerEnd !== null;
   const elapsed = () => accumulated + (startedAt === null ? 0 : Date.now() - startedAt);
@@ -309,6 +332,7 @@ function renderClock(root) {
       toggle.textContent = 'Iniciar';
       display.textContent = '¡Tiempo!';
       beep();
+      remember();
     }
   }
 
@@ -328,6 +352,7 @@ function renderClock(root) {
     } else startedAt = Date.now();
     toggle.textContent = running() ? 'Pausar' : 'Continuar';
     paint();
+    remember();
   }
 
   function reset() {
@@ -339,6 +364,7 @@ function renderClock(root) {
     lap.hidden = isTimer();
     if (isTimer()) remaining = (Number(minutes.value) * 60 + Number(seconds.value)) * 1000;
     paint();
+    remember();
   }
 
   minutes.addEventListener('input', () => !running() && reset());

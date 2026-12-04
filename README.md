@@ -13,8 +13,10 @@ La versión para Windows añade lo que un navegador no puede hacer por sí solo:
 - Descargador de video y audio (yt-dlp).
 - FFmpeg nativo en todas las herramientas de video y audio, con la tarjeta gráfica cuando la hay y sin límite de tamaño.
 - Grabar una pantalla o ventana concreta, con el sonido del equipo.
-- Transcribir audio o video a texto o subtítulos (whisper.cpp), aumentar la resolución de imágenes (Real-ESRGAN), quitar el fondo (ONNX Runtime) y comprimir PDF conservando el texto (Ghostscript). Estos programas y modelos no vienen en el instalador: la app descarga cada uno la primera vez que se usa, desde el release `componentes`, y comprueba su SHA-256.
+- Transcribir audio o video a texto o subtítulos (whisper.cpp), aumentar la resolución de imágenes (Real-ESRGAN) y comprimir PDF conservando el texto (Ghostscript). Estos programas y modelos no vienen en el instalador: la app descarga cada uno la primera vez que se usa, desde el release `componentes`, y comprueba su SHA-256.
 - Aviso al abrirse cuando hay una versión nueva.
+
+Quitar el fondo (ONNX Runtime) funciona en las tres versiones, en el propio dispositivo. El modelo se descarga la primera vez que se usa: en Windows y Android desde el release `componentes`, y en el sitio desde el mismo sitio (lo prepara `scripts/web-components.mjs` al publicar).
 
 En los navegadores basados en Chromium y en la app, las herramientas pueden procesar todos los archivos de una carpeta.
 

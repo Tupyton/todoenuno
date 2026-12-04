@@ -1,4 +1,4 @@
-import { encode, makeCanvas } from '../lib/image.js';
+import { encode, loadImage, makeCanvas } from '../lib/image.js';
 import { eachPage, open, pdfLib, renderPage, save, subset } from '../lib/pdf.js';
 import { qpdf } from '../lib/qpdf.js';
 import { fileZone, resultView } from '../tool-page.js';
@@ -53,15 +53,19 @@ function shell(onFile) {
   };
 }
 
-function renderOrder(root) {
+function renderOrder(root, keep) {
   let file = null;
   /** Pages in their new order: { index (original, zero-based), canvas }. */
   let pages = [];
   const grid = h('div', { class: 'thumbs' });
   const button = h('button', { type: 'button', class: 'btn primary', hidden: true }, 'Guardar PDF');
-  const ui = shell(async (loaded, current) => {
-    file = loaded;
+  /** An order saved before Android restarted the app, applied once every page is drawn. */
+  let wanted = null;
+  let loaded = false;
+  const ui = shell(async (chosen, current) => {
+    file = chosen;
     pages = [];
+    loaded = false;
     draw();
     if (!file) return;
     await eachPage(file, async (page, n) => {
@@ -72,6 +76,22 @@ function renderOrder(root) {
       pages.push({ index: n - 1, canvas });
       draw();
     });
+    if (!current()) return;
+    loaded = true;
+    applyWanted();
+  });
+
+  function applyWanted() {
+    if (!wanted || !loaded) return;
+    const byIndex = new Map(pages.map((p) => [p.index, p]));
+    pages = wanted.map((i) => byIndex.get(i)).filter(Boolean);
+    wanted = null;
+    draw();
+  }
+  keep?.onRestore((saved) => {
+    if (!saved?.order) return;
+    wanted = saved.order;
+    applyWanted();
   });
 
   const iconBtn = (label, title, onclick, disabled) => h('button', { type: 'button', class: 'icon', title, 'aria-label': title, onclick, disabled }, label);
@@ -82,6 +102,7 @@ function renderOrder(root) {
   }
 
   function draw() {
+    if (loaded) keep?.save({ order: pages.map((p) => p.index) });
     button.hidden = !pages.length;
     grid.replaceChildren(
       ...pages.map((page, i) =>
@@ -118,7 +139,7 @@ function renderOrder(root) {
 }
 
 /** Signature pad. Returns { el, clear, isEmpty, toPng }. */
-function signaturePad() {
+function signaturePad(onChange) {
   const canvas = h('canvas', { class: 'signature', width: 900, height: 300, 'aria-label': 'Dibuja tu firma' });
   const ctx = canvas.getContext('2d');
   let drawing = false;
@@ -145,7 +166,10 @@ function signaturePad() {
     ctx.lineTo(...point(event));
     ctx.stroke();
   });
-  canvas.addEventListener('pointerup', () => (drawing = false));
+  canvas.addEventListener('pointerup', () => {
+    drawing = false;
+    onChange?.();
+  });
   return {
     el: canvas,
     isEmpty: () => empty,
@@ -153,6 +177,15 @@ function signaturePad() {
     clear() {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
       empty = true;
+      onChange?.();
+    },
+    /** The drawing as a PNG, to keep it. */
+    picture: () => encode(canvas, 'image/png'),
+    /** Puts back a drawing kept with `picture`. */
+    async load(blob) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(await loadImage(blob), 0, 0);
+      empty = false;
     },
     /** The drawing cropped to its ink, as PNG bytes plus its width/height ratio. */
     async toPng() {
@@ -174,13 +207,15 @@ function signaturePad() {
   };
 }
 
-function renderSign(root) {
+function renderSign(root, keep) {
   let file = null;
   let total = 0;
   /** Where the signature's centre goes, as fractions of the page shown. */
   let spot = { x: 0.7, y: 0.85 };
   let preview = null;
-  const pad = signaturePad();
+  // The signature and where it goes are kept, so they come back after Android restarts the app.
+  const remember = async () => keep?.save({ signature: pad.isEmpty() ? null : await pad.picture(), spot });
+  const pad = signaturePad(remember);
   const colour = h('input', { type: 'color', value: '#0a2a8a', oninput: () => pad.setColour(colour.value) });
   pad.setColour(colour.value);
   const pageInput = h('input', { type: 'number', min: 1, value: 1, onchange: () => showPage() });
@@ -225,6 +260,12 @@ function renderSign(root) {
   view.addEventListener('pointerdown', (event) => {
     const rect = view.getBoundingClientRect();
     spot = { x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height };
+    paint();
+    remember();
+  });
+  keep?.onRestore(async (saved) => {
+    if (saved?.signature) await pad.load(saved.signature);
+    if (saved?.spot) spot = saved.spot;
     paint();
   });
 

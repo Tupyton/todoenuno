@@ -14,6 +14,8 @@ const brotliWasm = (server) => {
 const WASM = '/ffmpeg/ffmpeg-core.wasm';
 // Only needed by the archive extractor: cached the first time it is used, not on every visit.
 const ARCHIVE_WASM = '/libarchive/libarchive.wasm';
+// ONNX Runtime's version names the service worker's cache for it.
+const ORT_VERSION = JSON.parse(readFileSync('node_modules/onnxruntime-web/package.json', 'utf8')).version;
 
 function walk(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)]));
@@ -44,6 +46,10 @@ function serviceWorker() {
 const FFMPEG = 'todoenuno-ffmpeg-0.12.10';
 // Kept across deploys, like FFMPEG: the metadata engine (src/lib/exiftool.js) caches its wasm there.
 const EXIFTOOL = 'todoenuno-exiftool';
+// "Quitar fondo" (scripts/web-components.mjs): ONNX Runtime, named by its version, and the model,
+// which never changes. Kept across deploys so the 60 MB are downloaded once.
+const COMPONENTS = ${JSON.stringify(`todoenuno-ort-${ORT_VERSION}`)};
+const MODEL = 'todoenuno-silueta';
 const FILES = ${JSON.stringify(files)};
 
 self.addEventListener('install', (event) => {
@@ -54,7 +60,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE && key !== FFMPEG && key !== EXIFTOOL).map((key) => caches.delete(key))))
+      .then((keys) => Promise.all(keys.filter((key) => ![CACHE, FFMPEG, EXIFTOOL, COMPONENTS, MODEL].includes(key)).map((key) => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });
@@ -74,6 +80,8 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== location.origin) return;
   if (url.pathname === ${JSON.stringify(WASM)}) event.respondWith(cached(request, FFMPEG));
+  else if (url.pathname === '/components/silueta.onnx') event.respondWith(cached(request, MODEL));
+  else if (url.pathname.startsWith('/components/ort/')) event.respondWith(cached(request, COMPONENTS));
   else if (request.mode === 'navigate') event.respondWith(cached(request, CACHE, '/'));
   else event.respondWith(cached(request, CACHE));
 });

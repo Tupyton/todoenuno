@@ -1,6 +1,6 @@
-import { ANDROID } from '../env.js';
 import { encode, loadImage, makeCanvas } from '../lib/image.js';
 import { pdfLib } from '../lib/pdf.js';
+import { draft, newId } from '../lib/session.js';
 import { fieldEl, resultView } from '../tool-page.js';
 import { clamp, h } from '../ui.js';
 
@@ -374,12 +374,18 @@ function cornerEditor(onDone) {
 
   function close(apply) {
     el.hidden = true;
-    onDone(page, apply ? quad : null);
+    const done = page;
+    // Cleared first: `onDone` may open the editor again on the next photo.
     page = null;
+    onDone(done, apply ? quad : null);
   }
 
   return {
     el,
+    /** The photo being edited, or null. */
+    get page() {
+      return page;
+    },
     open(target) {
       page = target;
       quad = page.quad.map((p) => [...p]);
@@ -394,20 +400,28 @@ function cornerEditor(onDone) {
 }
 
 /**
- * Camera shown inside the page. In the Android app the system camera runs as another app, and Android
- * often closes TodoEnUno to make room for it: the app then starts again on the home screen and the photo is lost.
+ * Camera shown inside the page, in every version: a computer's webcam, and on phones no trip to the
+ * system camera, which runs as another app (Android often closes TodoEnUno, or the browser tab, to
+ * make room for it, and the photo is lost). It stays open after each photo; whoever receives the
+ * photos closes it with `stop`. `onClose(error)` gets the error when the camera could not open.
  */
-function cameraView(onPhoto, setStatus) {
+function cameraView(onPhoto, onClose, setStatus) {
   let stream = null;
   const video = h('video', { class: 'camera' });
   video.muted = true;
   video.playsInline = true;
+  const caption = h('p', { class: 'note', hidden: true });
 
   function stop() {
     stream?.getTracks().forEach((t) => t.stop());
     stream = null;
     video.srcObject = null;
     el.hidden = true;
+  }
+
+  function setCaption(text) {
+    caption.textContent = text || '';
+    caption.hidden = !text;
   }
 
   async function capture() {
@@ -429,8 +443,7 @@ function cameraView(onPhoto, setStatus) {
         frame.getContext('2d').drawImage(video, 0, 0);
         blob = await encode(frame, 'image/jpeg', 0.95);
       }
-      stop();
-      onPhoto(new File([blob], `foto-${Date.now()}.jpg`, { type: blob.type || 'image/jpeg' }));
+      await onPhoto(new File([blob], `foto-${Date.now()}.jpg`, { type: blob.type || 'image/jpeg' }));
     } catch (error) {
       setStatus(error.message, true);
     } finally {
@@ -439,17 +452,27 @@ function cameraView(onPhoto, setStatus) {
   }
 
   const shoot = h('button', { type: 'button', class: 'btn primary', onclick: capture }, 'Capturar');
+  const close = () => {
+    stop();
+    onClose();
+  };
   const el = h(
     'div',
     { class: 'scan-camera', hidden: true },
+    caption,
     video,
-    h('div', { class: 'result-row' }, shoot, h('button', { type: 'button', class: 'btn', onclick: stop }, 'Cerrar cámara')),
+    h('div', { class: 'result-row' }, shoot, h('button', { type: 'button', class: 'btn', onclick: close }, 'Cerrar cámara')),
   );
 
   return {
     el,
     stop,
-    async open() {
+    setCaption,
+    get open() {
+      return !!stream;
+    },
+    async start(text) {
+      setCaption(text);
       if (stream) return;
       setStatus('');
       try {
@@ -458,6 +481,7 @@ function cameraView(onPhoto, setStatus) {
           video: { facingMode: 'environment', width: { ideal: 4096 }, height: { ideal: 4096 } },
         });
       } catch (error) {
+        onClose(error);
         return setStatus(error.name === 'NotAllowedError' ? 'Permiso de cámara denegado.' : 'No se pudo abrir la cámara.', true);
       }
       video.srcObject = stream;
@@ -468,9 +492,53 @@ function cameraView(onPhoto, setStatus) {
   };
 }
 
+/** Why the camera cannot be used here, or null when it can (or it is not known until trying). */
+async function cameraProblem() {
+  const devices = navigator.mediaDevices;
+  if (!devices?.getUserMedia) return 'Este dispositivo o navegador no permite usar la cámara.';
+  try {
+    // Before permission is granted the list still says whether there is a camera, without its name.
+    if (!(await devices.enumerateDevices()).some((d) => d.kind === 'videoinput')) return 'No se encontró ninguna cámara.';
+  } catch {
+    // Unknown: trying to open it will tell.
+  }
+  try {
+    if ((await navigator.permissions?.query({ name: 'camera' }))?.state === 'denied') return DENIED;
+  } catch {
+    // Browsers that cannot report the camera permission ask when it is opened.
+  }
+  return null;
+}
+
+const DENIED = 'El permiso de cámara está bloqueado. Actívalo en los ajustes del navegador o de la app para tomar fotos.';
+
+/** What each side is called while it is being photographed. */
+const SIDE = { frente: 'el frente', reverso: 'la parte de atrás' };
+
 function renderScanner(root) {
-  /** { name, img, quad, turns, straight (cached canvas) } in output order. */
+  let teardown = null;
+  let alive = true;
+  // The work in progress is kept so it survives Android closing the app (see lib/session.js).
+  const store = draft('scanner');
+  store.load().then((saved) => {
+    if (alive) teardown = buildScanner(root, store, saved);
+  });
+  return () => {
+    alive = false;
+    teardown?.();
+    store.clear();
+  };
+}
+
+function buildScanner(root, store, saved) {
+  /** { id, name, file, img, quad, turns, straight (cached canvas), small } in output order. */
   let pages = [];
+  /** Photos waiting for their corners to be marked, one after another. */
+  let editQueue = [];
+  /** While photographing one document: the sides still to take (an ID card has two) and the photos taken. */
+  let shoot = null;
+  let alive = true;
+  let ready = false;
   const values = {};
   const status = h('p', { class: 'status', role: 'status' });
   const out = resultView();
@@ -486,6 +554,17 @@ function renderScanner(root) {
     (page.small ||= shrink(straight(page), Math.min(THUMB_MAX, THUMB_CSS * (window.devicePixelRatio || 1))));
   const picture = (page) => applyMode(rotate(straight(page), page.turns), values.mode);
 
+  /** Saves the current state; the photos themselves are saved once, when added. */
+  function persist() {
+    if (!alive || !ready) return;
+    store.save({
+      pages: pages.map(({ id, name, quad, turns }) => ({ id, name, quad, turns })),
+      values: { ...values },
+      shoot: shoot && { sides: shoot.sides, taken: shoot.taken.map((p) => p.id) },
+      editing: [editor.page, ...editQueue].filter(Boolean).map((p) => p.id),
+    });
+  }
+
   const editor = cornerEditor((page, quad) => {
     if (page && quad) {
       page.quad = quad;
@@ -493,50 +572,158 @@ function renderScanner(root) {
       page.small = null;
     }
     draw();
+    editNext();
   });
 
-  async function add(fileList) {
+  function editNext() {
+    const next = editQueue.shift();
+    if (next) editor.open(next);
+    persist();
+  }
+
+  function edit(list) {
+    editQueue.push(...list);
+    if (!editor.page) editNext();
+  }
+
+  async function addPage(file, id = newId(), saved = {}) {
+    const img = await loadImage(file);
+    const page = { id, name: file.name, file, img, quad: saved.quad || fullQuad(img), turns: saved.turns || 0, straight: null, small: null };
+    pages.push(page);
+    return page;
+  }
+
+  /** Adds photos and returns the pages made from them. A single photo opens the corner editor unless `open` is false. */
+  async function add(fileList, { open = true } = {}) {
     out.clear();
     const files = [...fileList].filter((f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name));
-    if (!files.length) return setStatus('Elige fotos o imágenes del documento.', true);
+    if (!files.length) {
+      setStatus('Elige fotos o imágenes del documento.', true);
+      return [];
+    }
     setStatus('Cargando…');
+    const added = [];
     try {
       for (let file of files) {
         if (/heic|heif/i.test(file.type) || /\.hei[cf]$/i.test(file.name)) {
           const { default: heic2any } = await import('heic2any');
           file = new File([await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 })], file.name, { type: 'image/jpeg' });
         }
-        const img = await loadImage(file);
-        pages.push({ name: file.name, img, quad: fullQuad(img), turns: 0, straight: null, small: null });
+        if (!alive) return [];
+        const page = await addPage(file);
+        added.push(page);
+        await store.putFile(page.id, file);
       }
       setStatus('');
     } catch (error) {
       setStatus(error.message, true);
     }
     draw();
-    // A new photo usually needs its corners marked, so the editor opens on the first one added.
-    if (files.length === 1 && pages.length) editor.open(pages.at(-1));
+    // A new photo usually needs its corners marked, so the editor opens on it.
+    if (open && added.length === 1) edit(added);
+    else persist();
+    return added;
   }
 
-  const picker = (attrs) => {
+  /** The label of the photo button: what the next photo is of. */
+  function drawShoot() {
+    const next = shoot?.taken.length ? shoot.sides[shoot.taken.length] : null;
+    takePhoto.textContent = next ? `Tomar foto de ${SIDE[next]}` : 'Tomar foto';
+    skip.hidden = !next || liveCamera.open;
+  }
+
+  function caption() {
+    const n = shoot.taken.length;
+    return shoot.sides.length > 1 ? `Foto de ${SIDE[shoot.sides[n]]} (${n + 1} de ${shoot.sides.length})` : '';
+  }
+
+  function startShoot() {
+    // An ID card or licence has two sides: the camera asks for the front and then the back.
+    shoot ||= { sides: values.size === 'tarjeta' ? ['frente', 'reverso'] : ['documento'], taken: [] };
+    persist();
+    liveCamera.start(caption()).then(drawShoot);
+  }
+
+  async function onShot(file) {
+    const [page] = await add([file], { open: false });
+    if (!page || !shoot) return;
+    shoot.taken.push(page);
+    if (shoot.taken.length < shoot.sides.length) {
+      liveCamera.setCaption(caption());
+      drawShoot();
+      persist();
+    } else finishShoot();
+  }
+
+  /** Ends the photos of a document (all taken, or the rest skipped) and marks the corners of each. */
+  function finishShoot() {
+    liveCamera.stop();
+    const taken = shoot?.taken || [];
+    shoot = null;
+    setStatus('');
+    drawShoot();
+    if (taken.length) edit(taken);
+    else persist();
+  }
+
+  const picker = (attrs, onFiles) => {
     const input = h('input', { type: 'file', accept: 'image/*', hidden: true, ...attrs });
     input.addEventListener('change', () => {
-      add(input.files);
+      onFiles([...input.files]);
       input.value = '';
     });
     return input;
   };
-  const camera = picker({ capture: 'environment' });
-  const gallery = picker({ multiple: true });
-  const inApp = ANDROID && !!navigator.mediaDevices?.getUserMedia;
-  const liveCamera = inApp ? cameraView((file) => add([file]), setStatus) : null;
+  const gallery = picker({ multiple: true }, (files) => add(files));
+  const liveCamera = cameraView(
+    onShot,
+    (error) => {
+      finishShoot();
+      if (error) checkCamera(error);
+    },
+    setStatus,
+  );
+
+  /** Blocks "Tomar foto" while there is no camera or its permission is denied, saying why. */
+  async function checkCamera(error) {
+    let problem = await cameraProblem();
+    if (!problem && error?.name === 'NotAllowedError') problem = DENIED;
+    if (!problem && (error?.name === 'NotFoundError' || error?.name === 'OverconstrainedError')) problem = 'No se encontró ninguna cámara.';
+    if (!alive) return;
+    takePhoto.disabled = !!problem;
+    takePhoto.title = problem || '';
+    cameraNote.textContent = problem || '';
+    cameraNote.hidden = !problem;
+  }
+  // Checked again when coming back from the settings, or when a camera is plugged in or removed.
+  const recheck = () => document.visibilityState === 'visible' && checkCamera();
+  document.addEventListener('visibilitychange', recheck);
+  navigator.mediaDevices?.addEventListener?.('devicechange', recheck);
+  navigator.permissions
+    ?.query({ name: 'camera' })
+    .then((p) => p.addEventListener('change', recheck))
+    .catch(() => {});
 
   const iconBtn = (label, title, onclick, disabled) => h('button', { type: 'button', class: 'icon', title, 'aria-label': title, onclick, disabled }, label);
 
-  function move(i, delta) {
-    [pages[i], pages[i + delta]] = [pages[i + delta], pages[i]];
+  const changed = () => {
     out.clear();
     draw();
+    persist();
+  };
+
+  function move(i, delta) {
+    [pages[i], pages[i + delta]] = [pages[i + delta], pages[i]];
+    changed();
+  }
+
+  function remove(i) {
+    const [page] = pages.splice(i, 1);
+    editQueue = editQueue.filter((p) => p !== page);
+    if (shoot) shoot.taken = shoot.taken.filter((p) => p !== page);
+    store.deleteFile(page.id);
+    drawShoot();
+    changed();
   }
 
   const thumbnail = (page) => applyMode(rotate(small(page), page.turns), values.mode);
@@ -562,29 +749,19 @@ function renderScanner(root) {
             iconBtn('⤢', 'Ajustar bordes', () => editor.open(page)),
             iconBtn('↺', 'Girar a la izquierda', () => {
               page.turns--;
-              out.clear();
-              draw();
+              changed();
             }),
             iconBtn('↻', 'Girar a la derecha', () => {
               page.turns++;
-              out.clear();
-              draw();
+              changed();
             }),
-            iconBtn('✕', 'Quitar', () => {
-              pages.splice(i, 1);
-              out.clear();
-              draw();
-            }),
+            iconBtn('✕', 'Quitar', () => remove(i)),
           ),
         ),
       ),
     );
   }
 
-  const onInput = () => {
-    out.clear();
-    draw();
-  };
   const fields = [
     {
       key: 'mode',
@@ -608,6 +785,7 @@ function renderScanner(root) {
         ['media', 'Media hoja'],
         ['completa', 'Hoja completa'],
       ],
+      hint: 'Con «Tarjeta», la cámara pide primero el frente y luego la parte de atrás.',
     },
     { key: 'scale', label: 'Escala %', type: 'range', min: 25, max: 200, step: 5, value: 100 },
     {
@@ -641,7 +819,7 @@ function renderScanner(root) {
         ['jpg', 'JPG'],
       ],
     },
-  ].map((f) => fieldEl(f, values, onInput));
+  ].map((f) => fieldEl({ ...f, value: saved?.values?.[f.key] ?? f.value }, values, changed));
 
   const create = h(
     'button',
@@ -674,6 +852,10 @@ function renderScanner(root) {
     'Crear escaneo',
   );
 
+  const takePhoto = h('button', { type: 'button', class: 'btn primary', onclick: startShoot }, 'Tomar foto');
+  const cameraNote = h('p', { class: 'status error', hidden: true });
+  const skip = h('button', { type: 'button', class: 'btn', hidden: true, onclick: finishShoot }, 'Omitir la parte de atrás');
+
   root.addEventListener('dragover', (e) => e.preventDefault());
   root.addEventListener('drop', (e) => {
     e.preventDefault();
@@ -681,16 +863,10 @@ function renderScanner(root) {
   });
 
   root.append(
-    h(
-      'div',
-      { class: 'result-row' },
-      h('button', { type: 'button', class: 'btn primary', onclick: () => (inApp ? liveCamera.open() : camera.click()) }, 'Tomar foto'),
-      h('button', { type: 'button', class: 'btn', onclick: () => gallery.click() }, 'Elegir imágenes'),
-      camera,
-      gallery,
-    ),
+    h('div', { class: 'result-row' }, takePhoto, skip, h('button', { type: 'button', class: 'btn', onclick: () => gallery.click() }, 'Elegir imágenes'), gallery),
+    cameraNote,
     h('p', { class: 'note' }, 'Fotografía cada cara sobre una superficie oscura y con buena luz. Las fotos se procesan en tu dispositivo y no se suben a ningún servidor.'),
-    liveCamera ? liveCamera.el : '',
+    liveCamera.el,
     editor.el,
     grid,
     h('div', { class: 'fields' }, fields),
@@ -698,8 +874,46 @@ function renderScanner(root) {
     status,
     out.el,
   );
+
+  /** Brings back the photos and the step the user was on before Android closed the app. */
+  async function restore() {
+    if (!saved?.pages?.length && !saved?.shoot) return;
+    setStatus('Recuperando las fotos…');
+    const byId = new Map();
+    for (const p of saved.pages || []) {
+      const file = await store.getFile(p.id);
+      if (!alive) return;
+      if (!file) continue;
+      try {
+        byId.set(p.id, await addPage(file, p.id, p));
+      } catch {
+        // A photo that cannot be read is left out.
+      }
+    }
+    const find = (ids) => (ids || []).map((id) => byId.get(id)).filter(Boolean);
+    if (saved.shoot) shoot = { sides: saved.shoot.sides, taken: find(saved.shoot.taken) };
+    setStatus(shoot?.taken.length ? `Falta la foto de ${SIDE[shoot.sides[shoot.taken.length]]}.` : '');
+    draw();
+    drawShoot();
+    editQueue = find(saved.editing);
+  }
+
+  restore()
+    .catch(() => setStatus(''))
+    .finally(() => {
+      if (!alive) return;
+      ready = true;
+      if (editQueue.length) editNext();
+      else persist();
+    });
+
+  checkCamera();
+
   return () => {
-    liveCamera?.stop();
+    alive = false;
+    document.removeEventListener('visibilitychange', recheck);
+    navigator.mediaDevices?.removeEventListener?.('devicechange', recheck);
+    liveCamera.stop();
     pages = [];
     out.clear();
   };
@@ -712,5 +926,6 @@ export default [
     desc: 'Fotografía una cédula, licencia o documento por delante y por detrás y crea un escaneo en PDF o JPG.',
     cat: 'documentos',
     render: renderScanner,
+    keepsState: true, // saves its own work for Android restarts (see buildScanner)
   },
 ];

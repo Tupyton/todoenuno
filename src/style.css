@@ -464,6 +464,57 @@ textarea {
   white-space: nowrap;
 }
 
+.fname-edit {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 10rem;
+}
+
+.fname-edit .fname-input {
+  min-width: 0;
+  padding: 6px 10px;
+}
+
+.name-all {
+  flex: 1;
+}
+
+.pdf-preview {
+  display: grid;
+  gap: 6px;
+}
+
+.pdf-preview p {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.pdf-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.pdf-page {
+  flex: 0 0 auto;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.75rem;
+  text-align: center;
+}
+
+.pdf-page canvas {
+  display: block;
+  width: 80px;
+  height: auto;
+  margin-bottom: 2px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
 .icon {
   width: 30px;
   height: 30px;

@@ -56,9 +56,39 @@ async function androidModel(progress) {
   }
 }
 
-/** Where the model is, after downloading it if needed. */
+const SILUETA_SIZE = 44173029; // bytes, for the progress bar when the server does not say
+
+/**
+ * The website serves the model itself (scripts/web-components.mjs). It is read here with progress,
+ * which loading it by address would not give; the browser keeps it cached for the next time.
+ */
+async function webModel(progress) {
+  const response = await fetch('/components/silueta.onnx');
+  if (!response.ok) throw new Error('No se pudo descargar el modelo para quitar el fondo. Revisa la conexión.');
+  const total = Number(response.headers.get('content-length')) || SILUETA_SIZE;
+  const reader = response.body.getReader();
+  const chunks = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    received += value.length;
+    progress(Math.min(1, received / total));
+  }
+  const bytes = new Uint8Array(received);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return bytes;
+}
+
+/** The model (its address, or its bytes on the website), after downloading it if needed. */
 async function modelUrl(progress) {
   if (ANDROID) return androidModel(progress);
+  if (!DESKTOP) return session ? null : webModel(progress);
   await ensureComponents(['ort', 'silueta'], progress);
   return '/components/silueta.onnx';
 }
@@ -318,10 +348,8 @@ export default [
     run: upscale,
   }),
   {
-    // Also in the Android app, where it runs on the phone's processor.
-    desktopOnly: true,
-    alsoAndroid: true,
-    blocked: () => !DESKTOP && !ANDROID && 'Esta herramienta solo está en las versiones para Windows y Android: necesita un modelo que se descarga aparte.',
+    // Runs on the device's own processor in every version (ONNX Runtime in the page).
+    blocked: () => !window.WebAssembly && 'Este navegador no puede ejecutar el modelo que quita el fondo.',
     id: 'imagen-quitar-fondo',
     name: 'Quitar fondo',
     desc: 'Deja solo a la persona u objeto principal, con fondo transparente.',
@@ -329,7 +357,9 @@ export default [
     files: { accept: 'image/*' },
     note: ANDROID
       ? 'Usa bastante batería y procesador durante unos segundos por imagen; mejor con el teléfono cargado. La primera vez descarga 44 MB; después funciona sin conexión. El resultado es un PNG transparente.'
-      : 'Funciona sin conexión. La primera vez descarga 48 MB. El resultado es un PNG transparente.',
+      : DESKTOP
+        ? 'Funciona sin conexión. La primera vez descarga 48 MB. El resultado es un PNG transparente.'
+        : 'La imagen no sale de tu equipo. La primera vez descarga unos 60 MB, que el navegador guarda para las siguientes. El resultado es un PNG transparente.',
     action: 'Quitar fondo',
     run: removeBackground,
   },
@@ -346,7 +376,7 @@ export default [
     ],
     note: ANDROID
       ? 'Quitar el fondo descarga 44 MB la primera vez. Para añadirlos a WhatsApp elige entre 3 y 30 fotos; WhatsApp no acepta paquetes más pequeños.'
-      : 'Quitar el fondo descarga 48 MB la primera vez. La app de Android de TodoEnUno también los añade a WhatsApp como paquete.',
+      : `Quitar el fondo descarga ${DESKTOP ? 48 : 60} MB la primera vez. La app de Android de TodoEnUno también los añade a WhatsApp como paquete.`,
     action: 'Crear stickers',
     folder: false,
     run: makeStickers,

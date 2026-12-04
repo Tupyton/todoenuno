@@ -1,6 +1,44 @@
 import { ANDROID } from './env.js';
 import { canShare, saveFile, shareFile } from './lib/platform.js';
-import { h, formatBytes, clamp, base } from './ui.js';
+import { draft, newId } from './lib/session.js';
+import { h, formatBytes, clamp, base, ext } from './ui.js';
+
+const PDF_PAGES = 12; // pages drawn in a PDF preview
+const PDF_THUMB = 80; // CSS px, width of each page in a PDF preview
+// One preview is drawn at a time, so splitting a long PDF does not open dozens of documents at once.
+let pdfQueue = Promise.resolve();
+
+const isPdf = (file) => file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+
+/** The pages of a PDF in a row, drawn when the preview scrolls into view. */
+function pdfPreview(blob) {
+  const info = h('p', { class: 'muted' }, 'Cargando vista previa…');
+  const strip = h('div', { class: 'pdf-strip' });
+  const el = h('div', { class: 'pdf-preview' }, info, strip);
+  const load = () =>
+    (pdfQueue = pdfQueue.then(async () => {
+      if (!el.isConnected) return;
+      try {
+        const { thumbnails } = await import('./lib/pdf.js');
+        const { total, pages } = await thumbnails(blob, PDF_PAGES, PDF_THUMB * (window.devicePixelRatio || 1));
+        const count = `${total} ${total === 1 ? 'página' : 'páginas'}`;
+        info.textContent = total > pages.length ? `${count} · se muestran las primeras ${pages.length}` : count;
+        strip.replaceChildren(...pages.map((canvas, i) => h('figure', { class: 'pdf-page' }, canvas, h('figcaption', {}, String(i + 1)))));
+      } catch {
+        info.textContent = 'No se pudo mostrar la vista previa.';
+      }
+    }));
+  const observer = new IntersectionObserver(
+    (entries) => {
+      if (!entries.some((e) => e.isIntersecting)) return;
+      observer.disconnect();
+      load();
+    },
+    { rootMargin: '300px' },
+  );
+  observer.observe(el);
+  return el;
+}
 
 function mediaEl(type, url) {
   if (type.startsWith('image/')) return h('img', { src: url, alt: 'Vista previa' });
@@ -83,7 +121,7 @@ export function fileZone(spec, onChange) {
     clearPreview();
     if (spec.preview !== false && files.length === 1) {
       previewUrl = URL.createObjectURL(files[0]);
-      const el = mediaEl(files[0].type, previewUrl);
+      const el = isPdf(files[0]) ? pdfPreview(files[0]) : mediaEl(files[0].type, previewUrl);
       if (el) preview.append(el);
       else clearPreview();
     }
@@ -94,6 +132,11 @@ export function fileZone(spec, onChange) {
     el: h('div', {}, zone, input, list, preview),
     get files() {
       return files;
+    },
+    /** Replaces the chosen files (used to bring back saved work). */
+    set(list) {
+      files = [...list];
+      draw();
     },
     destroy: clearPreview,
   };
@@ -136,17 +179,64 @@ async function downloadZip(items) {
 }
 
 /** Button for the system share sheet (phones mostly), or null where files cannot be shared. */
-function shareButton({ blob, name }) {
-  if (!canShare(blob, name)) return null;
-  return h('button', { type: 'button', class: 'btn', onclick: () => shareFile(blob, name) }, 'Compartir');
+function shareButton(item) {
+  if (!canShare(item.blob, item.name)) return null;
+  return h('button', { type: 'button', class: 'btn', onclick: () => shareFile(item.blob, item.name) }, 'Compartir');
+}
+
+/**
+ * The name of a result, which the user may change before saving it (optional: left as it is, or
+ * emptied, the original name is used). Only the part before the extension is editable.
+ */
+function nameField(item, onRename) {
+  const original = item.name;
+  const extension = ext(original);
+  const input = h('input', {
+    class: 'fname-input',
+    value: base(original),
+    placeholder: base(original),
+    spellcheck: false,
+    title: 'Puedes cambiar el nombre del archivo',
+    'aria-label': 'Nombre del archivo',
+  });
+  const apply = () => {
+    // Characters that Windows and Android do not allow in file names are left out.
+    const typed = input.value.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').trim();
+    item.name = typed ? (extension ? `${typed}.${extension}` : typed) : original;
+    onRename();
+  };
+  input.addEventListener('input', apply);
+  const el = h('label', { class: 'fname fname-edit' }, input, extension && h('span', { class: 'muted' }, `.${extension}`));
+  /** Sets the name from outside (one name for every result); empty brings back the original. */
+  el.setName = (name) => {
+    input.value = name || base(original);
+    apply();
+  };
+  return el;
+}
+
+/** One name for every result at once: "factura" names them factura-1, factura-2… Optional too. */
+function nameAll(fields) {
+  const digits = String(fields.length).length;
+  const input = h('input', {
+    class: 'fname-input',
+    placeholder: 'Nombre para todos (opcional)',
+    spellcheck: false,
+    'aria-label': 'Nombre para todos los archivos',
+  });
+  input.addEventListener('input', () => {
+    const typed = input.value.trim();
+    fields.forEach((field, i) => field.setName(typed && `${typed}-${String(i + 1).padStart(digits, '0')}`));
+  });
+  return h('label', { class: 'fname-edit name-all' }, input);
 }
 
 /**
  * The download control of a result: a plain link in browsers; in the Android app a button that saves
  * the file and says where it went, since the WebView cannot follow blob: downloads.
  */
-function saveControl({ blob, name }, url, note) {
-  if (!ANDROID) return h('a', { class: 'btn primary', href: url, download: name }, 'Descargar');
+function saveControl(item, url, note) {
+  if (!ANDROID) return h('a', { class: 'btn primary', href: url, download: item.name }, 'Descargar');
   return h(
     'button',
     {
@@ -154,7 +244,7 @@ function saveControl({ blob, name }, url, note) {
       class: 'btn primary',
       async onclick() {
         try {
-          note.textContent = await saveFile(blob, name);
+          note.textContent = await saveFile(item.blob, item.name);
           note.classList.remove('error');
         } catch (error) {
           note.textContent = `No se pudo guardar: ${error.message || error}`;
@@ -168,10 +258,15 @@ function saveControl({ blob, name }, url, note) {
 
 const MAX_PREVIEWS = 12;
 
-/** Shows a tool result: strings, DOM nodes, or `{ blob, name }` files (one or an array). */
-export function resultView() {
+/**
+ * Shows a tool result: strings, DOM nodes, or `{ blob, name }` files (one or an array).
+ * `onRename(files)` is told when the user changes a file's name.
+ */
+export function resultView(onRename) {
   const el = h('div', { class: 'results' });
   let urls = [];
+  // Inside a tool with its own page, the tool's result is kept by keepCustom.
+  const keeper = collecting;
 
   function clear() {
     urls.forEach((u) => URL.revokeObjectURL(u));
@@ -182,15 +277,20 @@ export function resultView() {
   function show(result) {
     clear();
     if (result === null || result === undefined) return;
-    const items = [result].flat();
+    // Copies, so a name the user types does not change the tool's own result objects.
+    const items = [result].flat().map((i) => (i?.blob ? { ...i } : i));
     const blobs = items.filter((i) => i?.blob);
+    const fields = [];
     if (blobs.length > 1) {
       const note = h('p', { class: 'status', role: 'status' });
       const all = async () => {
         const message = await downloadZip(blobs).catch((error) => `No se pudo guardar: ${error.message || error}`);
         if (message) note.textContent = message;
       };
-      el.append(h('button', { type: 'button', class: 'btn', onclick: all }, `Descargar todo (${blobs.length}) en ZIP`), note);
+      el.append(
+        h('div', { class: 'result-row' }, h('button', { type: 'button', class: 'btn', onclick: all }, `Descargar todo (${blobs.length}) en ZIP`), nameAll(fields)),
+        note,
+      );
     }
     for (const item of items) {
       if (typeof item === 'string') el.append(textResult(item));
@@ -199,18 +299,28 @@ export function resultView() {
         const url = URL.createObjectURL(item.blob);
         urls.push(url);
         const note = h('p', { class: 'status', role: 'status' });
+        const save = saveControl(item, url, note);
+        // A browser download link carries the name itself.
+        const rename = () => {
+          if (save.tagName === 'A') save.download = item.name;
+          onRename?.(blobs);
+          api.renamed?.(blobs);
+        };
+        const name = nameField(item, rename);
+        fields.push(name);
         el.append(
           h(
             'div',
             { class: 'result' },
-            blobs.length <= MAX_PREVIEWS && mediaEl(item.blob.type, url),
+            // PDF previews are drawn only when scrolled to, so every result can have one.
+            isPdf({ type: item.blob.type, name: item.name }) ? pdfPreview(item.blob) : blobs.length <= MAX_PREVIEWS && mediaEl(item.blob.type, url),
             h(
               'div',
               { class: 'result-row' },
-              h('span', { class: 'fname' }, item.name),
+              name,
               h('span', { class: 'muted' }, formatBytes(item.blob.size)),
               shareButton(item),
-              saveControl(item, url, note),
+              save,
             ),
             note,
           ),
@@ -219,8 +329,13 @@ export function resultView() {
     }
   }
 
-  return { el, show, clear };
+  const api = { el, show, clear };
+  keeper?.push(api);
+  return api;
 }
+
+/** While a tool with its own page is being built: the result views it creates (see keepCustom). */
+let collecting = null;
 
 export function fieldEl(field, values, onInput) {
   const { key, label, type = 'text', value, options, hint, ...attrs } = field;
@@ -335,10 +450,66 @@ async function processFolder(tool, values, setStatus) {
  * or a custom one with `render(root)`. Returns a cleanup function.
  */
 export function renderTool(tool, root) {
-  if (tool.render) return tool.render(root);
+  if (tool.keepsState) return tool.render(root);
+  // The work in progress is saved so it survives Android closing the app (see lib/session.js).
+  const store = draft(`tool:${tool.id}`);
+  let alive = true;
+  let teardown = null;
+  store.load().then((saved) => {
+    if (alive) teardown = (tool.render ? keepCustom : buildTool)(tool, root, store, saved);
+  });
+  return () => {
+    alive = false;
+    teardown?.();
+    store.clear();
+  };
+}
+
+/** A declarative tool, with its files, text, options and last result saved as they change. */
+function buildTool(tool, root, store, saved) {
+  let alive = true;
+  let ready = false;
+  const fileIds = new WeakMap();
+  let storedIds = new Set();
+  /** The last result as saved: [{ text } | { id, name }], or null when there is none worth keeping. */
+  let kept = null;
+
+  function idFor(file) {
+    let id = fileIds.get(file);
+    if (!id) {
+      id = newId();
+      fileIds.set(file, id);
+      store.putFile(id, file);
+    }
+    return id;
+  }
+
+  function persist() {
+    if (!alive || !ready) return;
+    const files = (zone?.files || []).map(idFor);
+    const used = new Set([...files, ...(kept || []).map((r) => r.id).filter(Boolean)]);
+    for (const id of storedIds) if (!used.has(id)) store.deleteFile(id);
+    storedIds = used;
+    store.save({ files, text: textIn?.value ?? '', values: { ...values }, result: kept });
+  }
+
+  /** Keeps a result to show again. Live results are worked out again instead, and page parts cannot be saved. */
+  function keep(result) {
+    const items = [result].flat().filter((i) => i !== null && i !== undefined);
+    kept =
+      tool.live || !items.length || items.some((i) => typeof i !== 'string' && !i.blob)
+        ? null
+        : items.map((i) => (typeof i === 'string' ? { text: i } : { id: idFor(i.blob), name: i.name }));
+    persist();
+  }
 
   const values = {};
-  const out = resultView();
+  const out = resultView((files) => {
+    if (!kept) return;
+    let n = 0;
+    for (const r of kept) if (r.id) r.name = files[n++]?.name ?? r.name;
+    persist();
+  });
   const status = h('p', { class: 'status', role: 'status' });
   const bar = h('progress', { hidden: true, max: 1 });
   let token = 0;
@@ -348,6 +519,7 @@ export function renderTool(tool, root) {
     status.classList.toggle('error', !!isError);
   };
   const onInput = () => {
+    persist();
     if (tool.live) run();
   };
 
@@ -361,7 +533,8 @@ export function renderTool(tool, root) {
       'aria-label': 'Texto de entrada',
       oninput: onInput,
     });
-  const fields = (tool.fields || []).map((f) => fieldEl(f, values, onInput));
+  if (textIn && typeof saved?.text === 'string') textIn.value = saved.text;
+  const fields = (tool.fields || []).map((f) => fieldEl({ ...f, value: saved?.values?.[f.key] ?? f.value }, values, onInput));
   const button = !tool.live && h('button', { type: 'button', class: 'btn primary', onclick: run }, tool.action || 'Procesar');
   const folderButton =
     button &&
@@ -424,11 +597,13 @@ export function renderTool(tool, root) {
       });
       if (mine !== token) return;
       out.show(result);
+      keep(result);
       setStatus('');
     } catch (error) {
       if (mine !== token) return;
       console.error(error);
       out.clear();
+      keep(null);
       setStatus(error.message || String(error), true);
     } finally {
       if (mine === token) {
@@ -450,11 +625,238 @@ export function renderTool(tool, root) {
       out.el,
     ].filter(Boolean),
   );
-  if (tool.live && !zone && !textIn) run();
+  /** Brings back the files, and the result that was on screen, before Android closed the app. */
+  async function restore() {
+    const files = [];
+    for (const id of saved?.files || []) {
+      const file = await store.getFile(id);
+      if (!file) continue;
+      fileIds.set(file, id);
+      storedIds.add(id);
+      files.push(file);
+    }
+    if (!alive) return;
+    if (files.length) zone?.set(files);
+    if (!saved?.result || tool.live) return;
+    const items = [];
+    for (const r of saved.result) {
+      if (r.id) {
+        const blob = await store.getFile(r.id);
+        if (!blob) return; // a result with a file missing is not shown half
+        fileIds.set(blob, r.id);
+        storedIds.add(r.id);
+        items.push({ blob, name: r.name });
+      } else items.push(r.text);
+    }
+    if (!alive || !items.length) return;
+    out.show(items.length === 1 ? items[0] : items);
+    kept = saved.result;
+  }
+
+  restore()
+    .catch(() => {})
+    .finally(() => {
+      if (!alive) return;
+      ready = true;
+      persist();
+      if (tool.live) run();
+    });
 
   return () => {
+    alive = false;
     token++;
     out.clear();
     zone?.destroy();
+  };
+}
+
+const CONTROLS = 'input:not([type=file]), select, textarea';
+const signature = (el) => `${el.tagName}:${el.type || ''}`;
+const isToggle = (el) => el.type === 'checkbox' || el.type === 'radio';
+
+/** Waits until the tool stops changing the page (it is loading a file), at most a few seconds. */
+function settle(root) {
+  return new Promise((resolve) => {
+    let quiet;
+    const done = () => {
+      observer.disconnect();
+      clearTimeout(quiet);
+      clearTimeout(limit);
+      resolve();
+    };
+    const observer = new MutationObserver(() => {
+      clearTimeout(quiet);
+      quiet = setTimeout(done, 600);
+    });
+    observer.observe(root, { subtree: true, childList: true, attributes: true });
+    quiet = setTimeout(done, 600);
+    const limit = setTimeout(done, 8000);
+  });
+}
+
+/**
+ * A tool with its own page. Its inner state is its own, so what is kept is what the user gave it:
+ * the files picked or dropped (the last ones in each place) and what is written or chosen in its
+ * fields. They are given back the same way, as if the user picked them again.
+ */
+function keepCustom(tool, root, store, saved) {
+  let alive = true;
+  let ready = false;
+  let restoreState = null;
+  let state = saved?.state;
+  /** The result on screen, as saved: [{ text } | { file, name }] (files inside the record), or null. */
+  let result = saved?.result || null;
+  // Passed to the tool: it keeps here what only it knows (a marked area, texts on a picture…).
+  const keep = {
+    /** Saves the tool's own state, which may hold files (Blobs). */
+    save(value) {
+      // While the work is being brought back, the saved state is the one to keep.
+      if (!ready) return;
+      state = value;
+      persist();
+    },
+    /** `fn(state)` runs once the files and fields are back, if there is a state to bring back. */
+    onRestore(fn) {
+      restoreState = fn;
+    },
+  };
+  const views = [];
+  collecting = views;
+  let cleanup;
+  try {
+    cleanup = tool.render(root, keep);
+  } finally {
+    collecting = null;
+  }
+  for (const view of views) {
+    const show = view.show;
+    view.show = (value) => {
+      show(value);
+      if (!ready) return;
+      const items = [value].flat().filter((i) => i !== null && i !== undefined);
+      result = items.length && items.every((i) => typeof i === 'string' || i.blob) ? items.map((i) => (typeof i === 'string' ? { text: i } : { file: i.blob, name: i.name })) : null;
+      persist();
+    };
+    const clear = view.clear;
+    view.clear = () => {
+      clear();
+      if (!ready) return;
+      result = null;
+      persist();
+    };
+    view.renamed = (files) => {
+      let n = 0;
+      for (const r of result || []) if (r.file) r.name = files[n++]?.name ?? r.name;
+      persist();
+    };
+  }
+  /** [{ kind: 'input' | 'drop', sel, index, ids }] */
+  let picks = saved?.picks || [];
+  let controls = saved?.controls || [];
+  const fileIds = new WeakMap();
+  let timer;
+
+  // An element is found again by its tag and classes and its position among the elements alike.
+  const locate = (el) => {
+    const sel = el.tagName.toLowerCase() + [...el.classList].map((c) => `.${CSS.escape(c)}`).join('');
+    return { sel, index: [...root.querySelectorAll(sel)].indexOf(el) };
+  };
+  const find = ({ sel, index }) => root.querySelectorAll(sel)[index];
+
+  function persist() {
+    if (!alive || !ready) return;
+    store.save({ picks, controls, state, result });
+  }
+
+  function snapshot() {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      controls = [...root.querySelectorAll(CONTROLS)].map((el) => ({ sig: signature(el), value: isToggle(el) ? el.checked : el.value }));
+      persist();
+    }, 300);
+  }
+
+  function pick(kind, el, files) {
+    if (!ready || !files?.length) return;
+    const ids = [...files].map((file) => {
+      let id = fileIds.get(file);
+      if (!id) {
+        id = newId();
+        fileIds.set(file, id);
+        store.putFile(id, file);
+      }
+      return id;
+    });
+    const where = { kind, ...locate(el) };
+    const same = (p) => p.kind === where.kind && p.sel === where.sel && p.index === where.index;
+    for (const old of picks.filter(same)) for (const id of old.ids) if (!ids.includes(id)) store.deleteFile(id);
+    picks = [...picks.filter((p) => !same(p)), { ...where, ids }];
+    persist();
+  }
+
+  // Capture phase: the tool's own handlers run after these and often empty the file input.
+  const onChange = (e) => {
+    if (e.target.matches?.('input[type=file]')) pick('input', e.target, e.target.files);
+    else if (ready) snapshot();
+  };
+  const onDrop = (e) => pick('drop', e.target, e.dataTransfer?.files);
+  const onInput = () => ready && snapshot();
+  root.addEventListener('change', onChange, true);
+  root.addEventListener('drop', onDrop, true);
+  root.addEventListener('input', onInput, true);
+
+  async function restore() {
+    for (const p of picks) {
+      const files = (await Promise.all(p.ids.map((id) => store.getFile(id)))).filter(Boolean);
+      const el = alive && find(p);
+      if (!el || !files.length) continue;
+      const transfer = new DataTransfer();
+      for (const [i, file] of files.entries()) {
+        fileIds.set(file, p.ids[i]);
+        transfer.items.add(file);
+      }
+      if (p.kind === 'input') {
+        el.files = transfer.files;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      } else el.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+      await settle(root);
+    }
+    if (!alive) return;
+    const els = [...root.querySelectorAll(CONTROLS)];
+    controls.forEach((c, i) => {
+      const el = els[i];
+      if (!el || signature(el) !== c.sig) return;
+      if (isToggle(el) ? el.checked === c.value : el.value === c.value) return;
+      if (isToggle(el)) el.checked = c.value;
+      else el.value = c.value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    if (controls.length) await settle(root);
+    if (!alive) return;
+    if (state !== undefined && restoreState) await restoreState(state);
+    // The result last, since bringing back the files and fields usually clears it.
+    if (saved?.result && views[0]) {
+      result = saved.result;
+      const items = result.map((r) => (r.file ? { blob: r.file, name: r.name } : r.text));
+      views[0].show(items.length === 1 ? items[0] : items);
+    }
+  }
+
+  restore()
+    .catch(() => {})
+    .finally(() => {
+      if (!alive) return;
+      ready = true;
+      persist();
+    });
+
+  return () => {
+    alive = false;
+    clearTimeout(timer);
+    root.removeEventListener('change', onChange, true);
+    root.removeEventListener('drop', onDrop, true);
+    root.removeEventListener('input', onInput, true);
+    cleanup?.();
   };
 }

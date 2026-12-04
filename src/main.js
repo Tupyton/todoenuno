@@ -1,6 +1,7 @@
 import './style.css';
 import { ANDROID, ANDROID_DOWNLOAD, APP_VERSION, DESKTOP, WINDOWS_DOWNLOAD, WINDOWS_PORTABLE } from './env.js';
 import { categoryIcon, lockIcon, toolIcon, uiIcon } from './icons.js';
+import { rememberTool, startSession } from './lib/session.js';
 import { addRecent, favorites, recents, saveTheme, toggleFavorite } from './store.js';
 import { tools, categories } from './tools/index.js';
 import { renderTool } from './tool-page.js';
@@ -144,6 +145,7 @@ function route() {
   app.replaceChildren();
   const id = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
   const tool = tools.find((t) => t.id === id);
+  rememberTool(tool?.id);
   if (!tool) return home();
 
   document.title = `${tool.name} · TodoEnUno`;
@@ -238,7 +240,11 @@ async function receiveShares() {
 
 themeToggle();
 window.addEventListener('hashchange', route);
-route();
+// After Android closed the app in the background, it reopens in the tool the user was in.
+startSession().then((id) => {
+  if (id && !location.hash.replace(/^#\/?/, '')) history.replaceState(null, '', `#/${encodeURIComponent(id)}`);
+  route();
+});
 if (ANDROID) {
   checkForUpdate();
   receiveShares();

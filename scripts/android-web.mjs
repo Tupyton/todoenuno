@@ -10,7 +10,7 @@ cpSync('dist', 'www', { recursive: true, filter: (path) => !/(^|[\\/])(sw\.js|_h
 const wasm = 'www/ffmpeg/ffmpeg-core.wasm';
 writeFileSync(wasm, brotliDecompressSync(readFileSync(wasm)));
 // ONNX Runtime for "Quitar fondo" travels inside the APK (about 4 MB compressed); the Windows app
-// downloads it instead, and the website does not have the tool.
+// downloads it instead, and the website gets it from scripts/web-components.mjs.
 mkdirSync('www/components/ort', { recursive: true });
 for (const file of ['ort.wasm.min.mjs', 'ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm']) {
   copyFileSync(`node_modules/onnxruntime-web/dist/${file}`, `www/components/ort/${file}`);

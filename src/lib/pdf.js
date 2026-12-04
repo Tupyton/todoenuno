@@ -72,3 +72,23 @@ export async function renderPage(page, scale) {
   await page.render({ canvas, canvasContext: canvas.getContext('2d'), viewport, intent: 'print' }).promise;
   return canvas;
 }
+
+/**
+ * Pictures of the first `max` pages of a PDF, each `width` px wide, plus its page count.
+ * Used to show what a PDF contains before it is saved.
+ */
+export async function thumbnails(blob, max, width) {
+  const lib = await pdfjs();
+  const task = lib.getDocument({ data: await blob.arrayBuffer() });
+  try {
+    const doc = await task.promise;
+    const pages = [];
+    for (let n = 1; n <= Math.min(max, doc.numPages); n++) {
+      const page = await doc.getPage(n);
+      pages.push(await renderPage(page, width / page.getViewport({ scale: 1 }).width));
+    }
+    return { total: doc.numPages, pages };
+  } finally {
+    await task.destroy();
+  }
+}

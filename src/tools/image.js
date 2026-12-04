@@ -133,7 +133,7 @@ async function favicons(file) {
   );
 }
 
-function renderCrop(root) {
+function renderCrop(root, keep) {
   let img = null;
   let file = null;
   let selection = null;
@@ -181,7 +181,16 @@ function renderCrop(root) {
     };
     paint();
   });
-  canvas.addEventListener('pointerup', () => (origin = null));
+  canvas.addEventListener('pointerup', () => {
+    origin = null;
+    keep?.save({ selection });
+  });
+  // The marked area comes back with the picture after Android restarts the app.
+  keep?.onRestore((saved) => {
+    if (!img || !saved?.selection) return;
+    selection = saved.selection;
+    paint();
+  });
 
   const zone = fileZone({ accept: 'image/*', preview: false }, async (files) => {
     file = files[0] || null;
