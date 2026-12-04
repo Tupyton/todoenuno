@@ -3,31 +3,65 @@ import { canShare, saveFile, shareFile } from './lib/platform.js';
 import { draft, newId, reloadForUpdate } from './lib/session.js';
 import { h, formatBytes, clamp, base, ext } from './ui.js';
 
-const PDF_PAGES = 12; // pages drawn in a PDF preview
-const PDF_THUMB = 80; // CSS px, width of each page in a PDF preview
+const PDF_PAGES = 30; // pages in a PDF preview's row of thumbnails
+const PDF_THUMB = 72; // CSS px, width of each thumbnail
+const PDF_PAGE = 620; // CSS px, widest the page itself is shown
 // One preview is drawn at a time, so splitting a long PDF does not open dozens of documents at once.
 let pdfQueue = Promise.resolve();
 
 const isPdf = (file) => file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
 
-/** The pages of a PDF in a row, drawn when the preview scrolls into view. */
+/**
+ * A PDF as it will come out: one page shown large enough to read, and a row of thumbnails to pick
+ * another. Drawn when it scrolls into view.
+ */
 function pdfPreview(blob) {
+  const dpr = window.devicePixelRatio || 1;
   const info = h('p', { class: 'muted' }, 'Cargando vista previa…');
+  const page = h('div', { class: 'pdf-big' });
   const strip = h('div', { class: 'pdf-strip' });
-  const el = h('div', { class: 'pdf-preview' }, info, strip);
+  const el = h('div', { class: 'pdf-preview' }, info, page, strip);
+  let current = 1;
+  const pageWidth = () => Math.round(Math.min(PDF_PAGE, el.clientWidth || PDF_PAGE) * dpr);
+  const queue = (work) => (pdfQueue = pdfQueue.then(() => (el.isConnected ? work() : null)).catch(() => {}));
+
+  function show(n) {
+    current = n;
+    strip.querySelectorAll('.pdf-page').forEach((f, i) => f.classList.toggle('selected', i + 1 === n));
+    queue(async () => {
+      const { pdfPictures } = await import('./lib/pdf.js');
+      const { canvases } = await pdfPictures(blob, () => [{ n, width: pageWidth() }]);
+      if (current === n) page.replaceChildren(canvases[0]);
+    });
+  }
+
   const load = () =>
-    (pdfQueue = pdfQueue.then(async () => {
-      if (!el.isConnected) return;
+    queue(async () => {
       try {
-        const { thumbnails } = await import('./lib/pdf.js');
-        const { total, pages } = await thumbnails(blob, PDF_PAGES, PDF_THUMB * (window.devicePixelRatio || 1));
+        const { pdfPictures } = await import('./lib/pdf.js');
+        const { total, canvases } = await pdfPictures(blob, (count) => [
+          { n: 1, width: pageWidth() },
+          // A single page needs no row to choose from.
+          ...(count > 1 ? Array.from({ length: Math.min(count, PDF_PAGES) }, (_, i) => ({ n: i + 1, width: PDF_THUMB * dpr })) : []),
+        ]);
+        const [first, ...thumbs] = canvases;
         const count = `${total} ${total === 1 ? 'página' : 'páginas'}`;
-        info.textContent = total > pages.length ? `${count} · se muestran las primeras ${pages.length}` : count;
-        strip.replaceChildren(...pages.map((canvas, i) => h('figure', { class: 'pdf-page' }, canvas, h('figcaption', {}, String(i + 1)))));
+        info.textContent = total > PDF_PAGES ? `${count} · se pueden ver las primeras ${PDF_PAGES}` : count;
+        page.replaceChildren(first);
+        strip.replaceChildren(
+          ...thumbs.map((canvas, i) =>
+            h(
+              'button',
+              { type: 'button', class: i ? 'pdf-page' : 'pdf-page selected', title: `Ver la página ${i + 1}`, onclick: () => show(i + 1) },
+              canvas,
+              h('span', {}, String(i + 1)),
+            ),
+          ),
+        );
       } catch {
         info.textContent = 'No se pudo mostrar la vista previa.';
       }
-    }));
+    });
   const observer = new IntersectionObserver(
     (entries) => {
       if (!entries.some((e) => e.isIntersecting)) return;

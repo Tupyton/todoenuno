@@ -497,22 +497,45 @@ textarea {
   padding-bottom: 4px;
 }
 
+.pdf-big canvas {
+  display: block;
+  /* The whole page fits on screen, as wide as the width allows. */
+  width: auto;
+  max-width: min(100%, 620px);
+  max-height: 75vh;
+  height: auto;
+  margin: 0 auto;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+}
+
 .pdf-page {
   flex: 0 0 auto;
-  margin: 0;
+  display: grid;
+  gap: 2px;
+  justify-items: center;
+  padding: 3px;
+  background: none;
+  border: 2px solid transparent;
+  border-radius: 6px;
   color: var(--muted);
   font-size: 0.75rem;
-  text-align: center;
+  cursor: pointer;
+}
+
+.pdf-page.selected {
+  border-color: var(--cat, var(--accent));
 }
 
 .pdf-page canvas {
   display: block;
-  width: 80px;
+  width: 72px;
   height: auto;
-  margin-bottom: 2px;
   background: #fff;
   border: 1px solid var(--border);
-  border-radius: 4px;
+  border-radius: 3px;
 }
 
 .icon {

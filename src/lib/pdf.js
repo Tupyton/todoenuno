@@ -74,20 +74,20 @@ export async function renderPage(page, scale) {
 }
 
 /**
- * Pictures of the first `max` pages of a PDF, each `width` px wide, plus its page count.
- * Used to show what a PDF contains before it is saved.
+ * Draws pages of a PDF to show what it contains before it is saved. `plan(total)` gives the pages
+ * wanted once the page count is known: [{ n (1-based), width (px) }]. Returns { total, canvases }.
  */
-export async function thumbnails(blob, max, width) {
+export async function pdfPictures(blob, plan) {
   const lib = await pdfjs();
   const task = lib.getDocument({ data: await blob.arrayBuffer() });
   try {
     const doc = await task.promise;
-    const pages = [];
-    for (let n = 1; n <= Math.min(max, doc.numPages); n++) {
+    const canvases = [];
+    for (const { n, width } of plan(doc.numPages)) {
       const page = await doc.getPage(n);
-      pages.push(await renderPage(page, width / page.getViewport({ scale: 1 }).width));
+      canvases.push(await renderPage(page, width / page.getViewport({ scale: 1 }).width));
     }
-    return { total: doc.numPages, pages };
+    return { total: doc.numPages, canvases };
   } finally {
     await task.destroy();
   }

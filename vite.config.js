@@ -73,12 +73,24 @@ async function cached(request, cacheName, key = request) {
   return response;
 }
 
+// The page itself from the network first, so a new version shows at once instead of on the visit after;
+// the saved copy when there is no connection.
+async function page(request) {
+  try {
+    const response = await fetch(request);
+    if (response.ok) (await caches.open(CACHE)).put('/', response.clone());
+    return response;
+  } catch {
+    return (await caches.open(CACHE)).match('/', { ignoreVary: true });
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
   if (request.method !== 'GET' || url.origin !== location.origin) return;
   if (url.pathname === ${JSON.stringify(WASM)}) event.respondWith(cached(request, FFMPEG));
-  else if (request.mode === 'navigate') event.respondWith(cached(request, CACHE, '/'));
+  else if (request.mode === 'navigate') event.respondWith(page(request));
   else event.respondWith(cached(request, CACHE));
 });
 `,
