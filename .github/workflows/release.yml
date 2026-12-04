@@ -1,6 +1,7 @@
 # Builds the Windows and Android apps when a version tag (v1.2.3) is pushed and publishes them as a
-# GitHub release. The file names stay the same in every version: the site and the apps' update notices
-# link to releases/latest/download/<name>.
+# GitHub release. The Windows file names stay the same in every version (the site and the desktop app's
+# update notice link to releases/latest/download/<name>); the APK carries the version in its name, and the
+# site and the Android app find it through the API (src/main.js).
 name: Versión para Windows y Android
 
 on:
@@ -78,7 +79,10 @@ jobs:
           export ANDROID_KEYSTORE="$RUNNER_TEMP/todoenuno.jks"
           echo "$KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE"
           cd android && ./gradlew assembleRelease
-          mkdir -p ../salida && mv app/build/outputs/apk/release/app-release.apk ../salida/TodoEnUno.apk
+          # The version goes in the name, so a phone does not take each new APK for one it already downloaded.
+          # TodoEnUno.apk is the same file under the old fixed name, which apps up to 0.6.0 link to.
+          mkdir -p ../salida && mv app/build/outputs/apk/release/app-release.apk "../salida/TodoEnUno-${GITHUB_REF_NAME#v}.apk"
+          cp "../salida/TodoEnUno-${GITHUB_REF_NAME#v}.apk" ../salida/TodoEnUno.apk
 
       - uses: actions/upload-artifact@v4
         with:
@@ -103,6 +107,7 @@ jobs:
             salida/TodoEnUno-Instalador.msi \
             salida/TodoEnUno-Portable.exe \
             salida/TodoEnUno-*-win.zip \
+            "salida/TodoEnUno-${GITHUB_REF_NAME#v}.apk" \
             salida/TodoEnUno.apk \
             --title "TodoEnUno ${GITHUB_REF_NAME#v}" \
-            --notes "Windows: **TodoEnUno-Instalador.msi** para instalar la app, o **TodoEnUno-Portable.exe** para usarla sin instalar. Android: **TodoEnUno.apk** (teléfonos de 64 bits; hay que permitir instalar apps de este origen)."
+            --notes "Windows: **TodoEnUno-Instalador.msi** para instalar la app, o **TodoEnUno-Portable.exe** para usarla sin instalar. Android: **TodoEnUno-${GITHUB_REF_NAME#v}.apk** (teléfonos de 64 bits; hay que permitir instalar apps de este origen). TodoEnUno.apk es el mismo archivo, para el aviso de actualización de las versiones 0.6.0 y anteriores."

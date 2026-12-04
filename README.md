@@ -6,7 +6,7 @@ Más de 90 herramientas de imagen, PDF, documentos, video, audio y texto en una 
 - Versión para Windows:
   - [TodoEnUno-Instalador.msi](https://github.com/Tupyton/todoenuno/releases/latest/download/TodoEnUno-Instalador.msi): instalador de Windows (MSI), con accesos directos y desinstalación desde Windows.
   - [TodoEnUno-Portable.exe](https://github.com/Tupyton/todoenuno/releases/latest/download/TodoEnUno-Portable.exe): se abre sin instalar.
-- Versión para Android: [TodoEnUno.apk](https://github.com/Tupyton/todoenuno/releases/latest/download/TodoEnUno.apk), para teléfonos de 64 bits. Funciona sin conexión, guarda los resultados en `Documentos/TodoEnUno`, descarga video y audio con yt-dlp (en `Descargas/TodoEnUno`), convierte texto en voz con las voces del teléfono y avisa cuando hay una versión nueva.
+- Versión para Android: `TodoEnUno-<versión>.apk` en la [última versión](https://github.com/Tupyton/todoenuno/releases/latest), para teléfonos de 64 bits. Funciona sin conexión, guarda los resultados en `Documentos/TodoEnUno`, descarga video y audio con yt-dlp (en `Descargas/TodoEnUno`), convierte texto en voz con las voces del teléfono y avisa cuando hay una versión nueva.
 
 La versión para Windows añade lo que un navegador no puede hacer por sí solo:
 

@@ -117,12 +117,19 @@ function home() {
   );
 }
 
+/** "Descargar para Android": the release page until the APK's own address is known. */
+function androidLink() {
+  const link = h('a', { class: 'btn primary', href: ANDROID_DOWNLOAD }, 'Descargar para Android');
+  latestRelease().then((latest) => latest && (link.href = latest.apk));
+  return link;
+}
+
 const windowsDownload = () =>
   h(
     'p',
     { class: 'get-app' },
     h('a', { class: 'btn primary', href: WINDOWS_DOWNLOAD }, 'Descargar para Windows'),
-    ANDROID_DOWNLOAD && h('a', { class: 'btn primary', href: ANDROID_DOWNLOAD }, 'Descargar para Android'),
+    ANDROID_DOWNLOAD && androidLink(),
     WINDOWS_PORTABLE && h('a', { class: 'portable', href: WINDOWS_PORTABLE }, 'o Windows portable, sin instalar'),
   );
 
@@ -200,21 +207,38 @@ function isNewer(a, b) {
   return false;
 }
 
+let release = null;
+/**
+ * The latest release: its tag and the address of its APK, whose name carries the version
+ * (TodoEnUno-1.2.3.apk). Null offline or with GitHub unavailable.
+ */
+function latestRelease() {
+  release ||= fetch('https://api.github.com/repos/Tupyton/todoenuno/releases/latest')
+    .then((response) => (response.ok ? response.json() : null))
+    .then((data) => {
+      if (!data?.tag_name) return null;
+      const apks = (data.assets || []).filter((a) => a.name.endsWith('.apk'));
+      // The versioned name first; TodoEnUno.apk only stays for apps up to 0.6.0.
+      const apk = apks.find((a) => a.name !== 'TodoEnUno.apk') || apks[0];
+      return { tag: data.tag_name, apk: apk?.browser_download_url || ANDROID_DOWNLOAD };
+    })
+    .catch(() => null);
+  return release;
+}
+
 /**
  * Android app: a bar at the top when a newer version is published on GitHub (the Windows app does
  * the same with a dialog, see electron/main.js). Offline or with GitHub unavailable it says nothing.
  */
 async function checkForUpdate() {
   try {
-    const response = await fetch('https://api.github.com/repos/Tupyton/todoenuno/releases/latest');
-    if (!response.ok) return;
-    const { tag_name: latest } = await response.json();
-    if (!latest || !isNewer(latest, APP_VERSION)) return;
+    const latest = await latestRelease();
+    if (!latest || !isNewer(latest.tag, APP_VERSION)) return;
     const bar = h(
       'div',
       { class: 'update-bar', role: 'status' },
-      h('span', {}, `Hay una nueva versión (${latest.replace(/^v/, '')}).`),
-      h('a', { class: 'btn primary', href: ANDROID_DOWNLOAD, target: '_blank', rel: 'noopener' }, 'Descargar'),
+      h('span', {}, `Hay una nueva versión (${latest.tag.replace(/^v/, '')}).`),
+      h('a', { class: 'btn primary', href: latest.apk, target: '_blank', rel: 'noopener' }, 'Descargar'),
       h('button', { type: 'button', class: 'icon', title: 'Cerrar', 'aria-label': 'Cerrar', onclick: () => bar.remove() }, '✕'),
     );
     document.body.prepend(bar);
