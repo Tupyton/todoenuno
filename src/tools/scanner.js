@@ -1,3 +1,4 @@
+import { ANDROID } from '../env.js';
 import { encode, loadImage, makeCanvas } from '../lib/image.js';
 import { pdfLib } from '../lib/pdf.js';
 import { fieldEl, resultView } from '../tool-page.js';
@@ -15,7 +16,8 @@ const CARD = 85.6; // mm, long side of an ID card or driving licence (ISO/IEC 78
 const PX_PER_MM = 200 / 25.4; // JPG pages are drawn at 200 dpi
 const PT_PER_MM = 72 / 25.4;
 const MAX_SIDE = 2400; // px, longest side of a straightened photo
-const THUMB = 360; // px, longest side of the previews
+const THUMB_CSS = 600; // CSS px, widest a preview is shown; multiplied by the screen's pixel density
+const THUMB_MAX = 1600; // px, longest side of a preview however dense the screen
 
 const dist = ([x1, y1], [x2, y2]) => Math.hypot(x2 - x1, y2 - y1);
 const fullQuad = (img) => [
@@ -120,6 +122,27 @@ function rotate(canvas, turns) {
   ctx.translate(out.width / 2, out.height / 2);
   ctx.rotate((t * Math.PI) / 2);
   ctx.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+  return out;
+}
+
+/** `source` scaled down to fit `side` px, halving step by step so small text stays sharp instead of jagged. */
+function shrink(source, side) {
+  let current = source;
+  const k = Math.min(1, side / Math.max(source.width, source.height));
+  const w = Math.max(1, Math.round(source.width * k));
+  const ht = Math.max(1, Math.round(source.height * k));
+  while (current.width / 2 > w) {
+    const half = makeCanvas(current.width / 2, current.height / 2);
+    const ctx = half.getContext('2d');
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(current, 0, 0, half.width, half.height);
+    current = half;
+  }
+  if (current.width === w && current.height === ht) return current;
+  const out = makeCanvas(w, ht);
+  const ctx = out.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(current, 0, 0, w, ht);
   return out;
 }
 
@@ -276,6 +299,7 @@ function cornerEditor(onDone) {
   const radius = () => Math.max(8, canvas.width / 40);
 
   function paint() {
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(page.img, 0, 0, canvas.width, canvas.height);
     const pts = quad.map(([x, y]) => [x * k, y * k]);
     ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
@@ -369,6 +393,81 @@ function cornerEditor(onDone) {
   };
 }
 
+/**
+ * Camera shown inside the page. In the Android app the system camera runs as another app, and Android
+ * often closes TodoEnUno to make room for it: the app then starts again on the home screen and the photo is lost.
+ */
+function cameraView(onPhoto, setStatus) {
+  let stream = null;
+  const video = h('video', { class: 'camera' });
+  video.muted = true;
+  video.playsInline = true;
+
+  function stop() {
+    stream?.getTracks().forEach((t) => t.stop());
+    stream = null;
+    video.srcObject = null;
+    el.hidden = true;
+  }
+
+  async function capture() {
+    const track = stream?.getVideoTracks()[0];
+    if (!track || !video.videoWidth) return;
+    shoot.disabled = true;
+    try {
+      let blob = null;
+      // A real photo uses the sensor's full resolution and focus; a frame of the video is the fallback.
+      if (window.ImageCapture) {
+        try {
+          blob = await new ImageCapture(track).takePhoto();
+        } catch {
+          blob = null;
+        }
+      }
+      if (!blob) {
+        const frame = makeCanvas(video.videoWidth, video.videoHeight);
+        frame.getContext('2d').drawImage(video, 0, 0);
+        blob = await encode(frame, 'image/jpeg', 0.95);
+      }
+      stop();
+      onPhoto(new File([blob], `foto-${Date.now()}.jpg`, { type: blob.type || 'image/jpeg' }));
+    } catch (error) {
+      setStatus(error.message, true);
+    } finally {
+      shoot.disabled = false;
+    }
+  }
+
+  const shoot = h('button', { type: 'button', class: 'btn primary', onclick: capture }, 'Capturar');
+  const el = h(
+    'div',
+    { class: 'scan-camera', hidden: true },
+    video,
+    h('div', { class: 'result-row' }, shoot, h('button', { type: 'button', class: 'btn', onclick: stop }, 'Cerrar cámara')),
+  );
+
+  return {
+    el,
+    stop,
+    async open() {
+      if (stream) return;
+      setStatus('');
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: 'environment', width: { ideal: 4096 }, height: { ideal: 4096 } },
+        });
+      } catch (error) {
+        return setStatus(error.name === 'NotAllowedError' ? 'Permiso de cámara denegado.' : 'No se pudo abrir la cámara.', true);
+      }
+      video.srcObject = stream;
+      el.hidden = false;
+      await video.play();
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    },
+  };
+}
+
 function renderScanner(root) {
   /** { name, img, quad, turns, straight (cached canvas) } in output order. */
   let pages = [];
@@ -382,12 +481,16 @@ function renderScanner(root) {
   };
 
   const straight = (page) => (page.straight ||= straighten(page.img, page.quad));
+  // Previews come from a smaller copy, so changing the mode or turning a page stays quick.
+  const small = (page) =>
+    (page.small ||= shrink(straight(page), Math.min(THUMB_MAX, THUMB_CSS * (window.devicePixelRatio || 1))));
   const picture = (page) => applyMode(rotate(straight(page), page.turns), values.mode);
 
   const editor = cornerEditor((page, quad) => {
     if (page && quad) {
       page.quad = quad;
       page.straight = null;
+      page.small = null;
     }
     draw();
   });
@@ -404,7 +507,7 @@ function renderScanner(root) {
           file = new File([await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.92 })], file.name, { type: 'image/jpeg' });
         }
         const img = await loadImage(file);
-        pages.push({ name: file.name, img, quad: fullQuad(img), turns: 0, straight: null });
+        pages.push({ name: file.name, img, quad: fullQuad(img), turns: 0, straight: null, small: null });
       }
       setStatus('');
     } catch (error) {
@@ -425,6 +528,8 @@ function renderScanner(root) {
   };
   const camera = picker({ capture: 'environment' });
   const gallery = picker({ multiple: true });
+  const inApp = ANDROID && !!navigator.mediaDevices?.getUserMedia;
+  const liveCamera = inApp ? cameraView((file) => add([file]), setStatus) : null;
 
   const iconBtn = (label, title, onclick, disabled) => h('button', { type: 'button', class: 'icon', title, 'aria-label': title, onclick, disabled }, label);
 
@@ -434,14 +539,7 @@ function renderScanner(root) {
     draw();
   }
 
-  function thumbnail(page) {
-    // Previews come from a small copy, so changing the mode or turning a page is instant.
-    const source = straight(page);
-    const k = Math.min(1, THUMB / Math.max(source.width, source.height));
-    const small = makeCanvas(source.width * k, source.height * k);
-    small.getContext('2d').drawImage(source, 0, 0, small.width, small.height);
-    return applyMode(rotate(small, page.turns), values.mode);
-  }
+  const thumbnail = (page) => applyMode(rotate(small(page), page.turns), values.mode);
 
   function draw() {
     create.hidden = !pages.length;
@@ -586,12 +684,13 @@ function renderScanner(root) {
     h(
       'div',
       { class: 'result-row' },
-      h('button', { type: 'button', class: 'btn primary', onclick: () => camera.click() }, 'Tomar foto'),
+      h('button', { type: 'button', class: 'btn primary', onclick: () => (inApp ? liveCamera.open() : camera.click()) }, 'Tomar foto'),
       h('button', { type: 'button', class: 'btn', onclick: () => gallery.click() }, 'Elegir imágenes'),
       camera,
       gallery,
     ),
     h('p', { class: 'note' }, 'Fotografía cada cara sobre una superficie oscura y con buena luz. Las fotos se procesan en tu dispositivo y no se suben a ningún servidor.'),
+    liveCamera ? liveCamera.el : '',
     editor.el,
     grid,
     h('div', { class: 'fields' }, fields),
@@ -600,6 +699,7 @@ function renderScanner(root) {
     out.el,
   );
   return () => {
+    liveCamera?.stop();
     pages = [];
     out.clear();
   };

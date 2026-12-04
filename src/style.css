@@ -912,6 +912,11 @@ footer.site a:hover strong {
   color: var(--accent);
 }
 
+.scan-camera {
+  display: grid;
+  gap: 10px;
+}
+
 .scan-editor {
   display: grid;
   gap: 10px;
