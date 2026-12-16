@@ -1,13 +1,18 @@
-// Downloads the programs the Windows desktop app ships with, into desktop/bin/win:
-// yt-dlp.exe, and ffmpeg.exe + ffprobe.exe with their libraries (yt-dlp needs both to merge and convert).
-// Both come from the yt-dlp project's own GitHub releases and are checked against the published SHA-256.
+// Downloads the programs of the Windows desktop app. Both come from the yt-dlp project's own GitHub
+// releases and are checked against the published SHA-256.
+// - FFmpeg (ffmpeg.exe + ffprobe.exe with their libraries) into desktop/bin/win, which the app carries
+//   (extraResources in package.json), so video and audio work without a connection.
+// - yt-dlp.exe into desktop/componentes: it is the "yt-dlp" component (electron/components.js), uploaded
+//   to the "componentes" release and downloaded the first time something is downloaded. Its line for
+//   COMPONENTS is printed.
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import JSZip from 'jszip';
 
 const OUT = 'desktop/bin/win';
+const COMPONENTS = 'desktop/componentes';
 const YT_DLP = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download';
 const FFMPEG = 'https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest';
 const FFMPEG_ZIP = 'ffmpeg-master-latest-win64-gpl-shared.zip';
@@ -30,13 +35,11 @@ async function verified(base, name, sumsFile) {
   return data;
 }
 
-if (existsSync(join(OUT, 'yt-dlp.exe')) && existsSync(join(OUT, 'ffmpeg.exe')) && existsSync(join(OUT, 'ffprobe.exe'))) {
-  console.log(`${OUT} ya tiene los programas. Bórrala para descargarlos de nuevo.`);
+if (existsSync(join(OUT, 'ffmpeg.exe')) && existsSync(join(OUT, 'ffprobe.exe'))) {
+  console.log(`${OUT} ya tiene FFmpeg. Bórrala para descargarlo de nuevo.`);
 } else {
   await rm(OUT, { recursive: true, force: true });
   await mkdir(OUT, { recursive: true });
-  await writeFile(join(OUT, 'yt-dlp.exe'), await verified(YT_DLP, 'yt-dlp.exe', 'SHA2-256SUMS'));
-
   const zip = await JSZip.loadAsync(await verified(FFMPEG, FFMPEG_ZIP, 'checksums.sha256'));
   for (const entry of Object.values(zip.files)) {
     // Everything in the build's bin/ folder except the player, which nothing uses.
@@ -45,4 +48,14 @@ if (existsSync(join(OUT, 'yt-dlp.exe')) && existsSync(join(OUT, 'ffmpeg.exe')) &
     await writeFile(join(OUT, name), await entry.async('nodebuffer'));
   }
   console.log(`Listo: ${OUT}`);
+}
+
+// yt-dlp only when asked (--yt-dlp): its file must stay the one uploaded, which COMPONENTS pins.
+if (process.argv.includes('--yt-dlp')) {
+  await mkdir(COMPONENTS, { recursive: true });
+  const data = await verified(YT_DLP, 'yt-dlp.exe', 'SHA2-256SUMS');
+  await writeFile(join(COMPONENTS, 'yt-dlp.exe'), data);
+  const sha256 = createHash('sha256').update(data).digest('hex');
+  console.log(`  'yt-dlp': { file: 'yt-dlp.exe', size: ${data.length}, sha256: '${sha256}', system: true },`);
+  console.log(`Sube ${COMPONENTS}/yt-dlp.exe a la versión "componentes" y copia esta línea en electron/components.js.`);
 }

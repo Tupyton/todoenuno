@@ -16,6 +16,7 @@ const AUDIO = {
   wav: ['-c:a', 'pcm_s16le'],
   ogg: ['-c:a', 'libvorbis'],
   flac: ['-c:a', 'flac'],
+  opus: ['-c:a', 'libopus'],
 };
 const KBPS = new Set(['96', '128', '192', '256', '320']);
 
@@ -121,10 +122,11 @@ async function namedJob(ffmpeg, req, res, url) {
   const dir = await mkdtemp(join(tmpdir(), 'todoenuno-'));
   try {
     await pipeline(req, createWriteStream(join(dir, input)));
+    const bin = await ffmpeg();
     const output = `output.${job.outExt}`;
     for (const [i, pass] of job.passes.entries()) {
       const last = i === job.passes.length - 1;
-      await run(ffmpeg, ['-hide_banner', '-y', ...pass, ...(last ? [output] : [])], dir, res);
+      await run(bin, ['-hide_banner', '-y', ...pass, ...(last ? [output] : [])], dir, res);
     }
     await sendFile(res, join(dir, output), 'application/octet-stream');
   } catch (error) {
@@ -257,16 +259,17 @@ async function commandJob(ffmpeg, req, res, url) {
     const inputs = new Set(await readdir(dir));
     if (args.some((arg, i) => args[i - 1] === '-i' && !inputs.has(arg))) return refuse('Falta un archivo de entrada.');
     const watch = () => ffmpegProgress((p) => (job.progress = p));
-    const encoder = await findGpu(ffmpeg);
+    const bin = await ffmpeg();
+    const encoder = await findGpu(bin);
     const fast = encoder && withGpu(args, encoder);
     const full = (a) => ['-hide_banner', '-y', ...a, output];
     try {
-      await run(ffmpeg, full(fast || args), dir, res, watch());
+      await run(bin, full(fast || args), dir, res, watch());
     } catch (error) {
       // Some videos or drivers do not get along with the graphics card; the regular encoder always works.
       if (!fast || res.destroyed) throw error;
       job.progress = 0;
-      await run(ffmpeg, full(args), dir, res, watch());
+      await run(bin, full(args), dir, res, watch());
     }
     await sendFile(res, join(dir, output), 'application/octet-stream');
     await dropJob(id);
@@ -276,7 +279,10 @@ async function commandJob(ffmpeg, req, res, url) {
   }
 }
 
-/** POST /api/ffmpeg?job=… for named jobs, /api/ffmpeg/{input,run,progress}?id=… for page commands. */
+/**
+ * POST /api/ffmpeg?job=… for named jobs, /api/ffmpeg/{input,run,progress}?id=… for page commands.
+ * `ffmpeg()` gives the command to run.
+ */
 export function createFFmpegHandler(ffmpeg) {
   return (req, res, url) => (url.pathname === '/api/ffmpeg' ? namedJob(ffmpeg, req, res, url) : commandJob(ffmpeg, req, res, url));
 }
@@ -324,7 +330,7 @@ export function createComponentTools(components, ffmpeg) {
       await components.install('whisper');
       await components.install(`whisper-${model}`);
       // whisper.cpp reads 16 kHz mono WAV.
-      await run(ffmpeg, ['-hide_banner', '-y', '-i', input, '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', 'audio.wav'], dir, res);
+      await run(await ffmpeg(), ['-hide_banner', '-y', '-i', input, '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', 'audio.wav'], dir, res);
       const args = ['-m', components.path(`whisper-${model}`), '-f', 'audio.wav', '-l', language, '-pp', `-o${format}`, '-of', 'texto'];
       args.push('-t', String(Math.min(8, availableParallelism())));
       await run(join(components.path('whisper'), exe('whisper-cli')), args, dir, res, percentProgress(/progress =\s*(\d+)%/g, setProgress));
@@ -341,7 +347,7 @@ export function createComponentTools(components, ffmpeg) {
       await components.install('realesrgan');
       const folder = components.path('realesrgan');
       // Any picture FFmpeg reads becomes a PNG, which Real-ESRGAN always accepts.
-      await run(ffmpeg, ['-hide_banner', '-y', '-i', input, '-frames:v', '1', 'source.png'], dir, res);
+      await run(await ffmpeg(), ['-hide_banner', '-y', '-i', input, '-frames:v', '1', 'source.png'], dir, res);
       const args = ['-i', 'source.png', '-o', 'x4.png', '-n', model, '-s', '4', '-m', join(folder, 'models')];
       try {
         await run(join(folder, exe('realesrgan-ncnn-vulkan')), args, dir, res, percentProgress(/([\d.]+)%/g, setProgress));
@@ -353,7 +359,7 @@ export function createComponentTools(components, ffmpeg) {
       }
       // The models always enlarge four times; ×2 is the ×4 result halved, sharper than enlarging twice.
       if (scale === '4') return ['x4.png', 'image/png'];
-      await run(ffmpeg, ['-hide_banner', '-y', '-i', 'x4.png', '-vf', 'scale=iw/2:ih/2:flags=lanczos', 'x2.png'], dir, res);
+      await run(await ffmpeg(), ['-hide_banner', '-y', '-i', 'x4.png', '-vf', 'scale=iw/2:ih/2:flags=lanczos', 'x2.png'], dir, res);
       return ['x2.png', 'image/png'];
     });
   };

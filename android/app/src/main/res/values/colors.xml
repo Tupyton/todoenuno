@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The page's background (the bg variable in src/style.css), shown while the WebView draws its first frame. -->
+    <color name="app_background">#F5F4F0</color>
+</resources>

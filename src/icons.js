@@ -7,6 +7,8 @@ import {
   FileOutput, FileSpreadsheet, FileType, Files, Presentation, Sheet,
   Percent, Pipette, Regex, Ruler, ScanLine, ScanText, MessageSquareText, ImageUpscale, WandSparkles, Signature, Smartphone, Subtitles, Table, Tags, Timer,
   Repeat, Volume1, Maximize2, Vibrate, Rewind, Music2, AudioLines, Mic, Eraser, ImagePlus, FileCode2, AudioWaveform, CaseUpper,
+  Contact, Grid2x2, SplitSquareHorizontal, FileSearch, BookOpen, Expand, ScissorsLineDashed, Clapperboard, FileLock2, Barcode, Globe,
+  CalendarDays, SpellCheck, ScanEye,
   createElement,
 } from 'lucide';
 
@@ -114,6 +116,26 @@ const TOOL = {
   'pdf-html': FileCode2,
   'texto-voz': Mic,
   'fuente-convertir': CaseUpper,
+  'imagen-carnet': Contact,
+  'imagen-cuadricula': Grid2x2,
+  'imagen-svg': FileImage,
+  'imagen-comparar': SplitSquareHorizontal,
+  'pdf-metadatos': FileSearch,
+  'pdf-por-hoja': BookOpen,
+  'pdf-tamano': Expand,
+  'audio-normalizar': Gauge,
+  'audio-silencios': ScissorsLineDashed,
+  'audio-onda': AudioWaveform,
+  'video-desde-imagen': Clapperboard,
+  'archivo-cifrar': FileLock2,
+  'codigo-barras': Barcode,
+  'texto-jwt': KeyRound,
+  'zonas-horarias': Globe,
+  'bases-numericas': Binary,
+  'dias-entre-fechas': CalendarDays,
+  'numeros-letras': SpellCheck,
+  ocr: ScanEye,
+  'json-excel': Braces,
 };
 
 // Icons are decorative: the name next to them carries the meaning.

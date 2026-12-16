@@ -3,11 +3,10 @@
 import { app, BrowserWindow, desktopCapturer, dialog, Menu, session, shell } from 'electron';
 import { spawn } from 'node:child_process';
 import { createReadStream, existsSync } from 'node:fs';
-import { copyFile, mkdir } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, normalize, sep } from 'node:path';
-import { createBrotliDecompress } from 'node:zlib';
-import { createDownloadHandler } from '../server/downloader.js';
+import { createDownloader } from '../server/downloader.js';
 import { createComponents } from './components.js';
 import { createComponentTools, createFFmpegHandler, handleSpeech } from './native.js';
 
@@ -15,7 +14,6 @@ import { createComponentTools, createFFmpegHandler, handleSpeech } from './nativ
 // favourites, recent tools and theme. If something else has it, any free port will do for this run.
 const PORT = 47823;
 const DIST = join(app.getAppPath(), 'dist');
-const WASM = '/ffmpeg/ffmpeg-core.wasm';
 const RELEASES = 'https://github.com/Tupyton/todoenuno/releases';
 
 const TYPES = {
@@ -33,31 +31,46 @@ const TYPES = {
 };
 
 /**
- * Where yt-dlp and ffmpeg are. The Windows build ships them in resources/bin; elsewhere, and when
- * running from source, the ones installed on the system are used.
+ * FFmpeg comes with the Windows build (resources/bin), so video and audio work without a connection;
+ * elsewhere, and when running from source, the system's is used. yt-dlp is a component (components.js),
+ * downloaded the first time something is downloaded, which needs a connection anyway. Returns `ffmpeg()`,
+ * which gives the command to run, and the downloader's request handler.
  */
-async function downloadTools() {
+function programs(components) {
   const bundled = join(process.resourcesPath, 'bin');
-  if (!app.isPackaged || !existsSync(join(bundled, 'yt-dlp.exe'))) return {};
-  // yt-dlp goes stale quickly and updates itself in place, so it lives where the user can write.
-  const ytDlp = join(app.getPath('userData'), 'yt-dlp.exe');
-  if (!existsSync(ytDlp)) {
-    await mkdir(app.getPath('userData'), { recursive: true });
-    await copyFile(join(bundled, 'yt-dlp.exe'), ytDlp);
+  const bin = app.isPackaged && existsSync(join(bundled, 'ffmpeg.exe')) ? bundled : null;
+  const ffmpeg = () => (bin ? join(bin, 'ffmpeg.exe') : 'ffmpeg');
+  // yt-dlp goes stale quickly: it updates itself in place, once per start, before its first download.
+  let updated = null;
+  /** POST /api/download and /api/download/info (see server/downloader.js). */
+  async function download(req, res, url) {
+    let options;
+    try {
+      await components.install('yt-dlp');
+      const ytDlp = components.program('yt-dlp');
+      const own = ytDlp !== 'yt-dlp'; // not the system's, which its package manager updates
+      // Best effort: without a connection the current version keeps working.
+      if (own) updated ??= new Promise((resolve) => spawn(ytDlp, ['-U'], { stdio: 'ignore', windowsHide: true }).on('error', resolve).on('close', resolve));
+      await updated;
+      options = { ytDlp, ffmpegLocation: bin ?? undefined };
+    } catch (error) {
+      return res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: `No se pudo preparar el descargador: ${error.message}` }));
+    }
+    const handlers = createDownloader(options);
+    return url.pathname === '/api/download/info' ? handlers.info(req, res) : handlers.download(req, res);
   }
-  // Best effort: without a connection the current version keeps working.
-  spawn(ytDlp, ['-U'], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
-  return { ytDlp, ffmpegLocation: bundled };
+  // Earlier versions kept a copy of yt-dlp here.
+  rm(join(app.getPath('userData'), 'yt-dlp.exe'), { force: true }).catch(() => {});
+  return { ffmpeg, download };
 }
 
 function sendFile(url, res) {
   const path = normalize(join(DIST, decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)));
   if (!path.startsWith(DIST + sep) || !existsSync(path)) return res.writeHead(404).end();
   res.writeHead(200, { 'Content-Type': TYPES[extname(path)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
-  const file = createReadStream(path).on('error', () => res.destroy());
-  // The FFmpeg core is stored Brotli-compressed (see scripts/ffmpeg-core.mjs).
-  if (url.pathname === WASM) file.pipe(createBrotliDecompress()).pipe(res);
-  else file.pipe(res);
+  createReadStream(path)
+    .on('error', () => res.destroy())
+    .pipe(res);
 }
 
 /*
@@ -92,7 +105,7 @@ function startServer({ download, ffmpeg, components, componentTools }) {
       if (url.pathname.startsWith('/api/')) {
         if (req.headers.origin !== origin) return res.writeHead(403).end();
         if (req.method !== 'POST') return res.writeHead(405).end();
-        if (url.pathname === '/api/download') return download(req, res);
+        if (url.pathname === '/api/download' || url.pathname === '/api/download/info') return download(req, res, url);
         if (url.pathname === '/api/ffmpeg' || url.pathname.startsWith('/api/ffmpeg/')) return ffmpeg(req, res, url);
         if (url.pathname === '/api/tts' || url.pathname === '/api/voices') return handleSpeech(req, res, url);
         if (url.pathname.startsWith('/api/components/')) return components.handle(req, res, url);
@@ -137,7 +150,7 @@ async function checkForUpdate(window) {
     if (!response.ok) return;
     const { tag_name: latest } = await response.json();
     if (!latest || !isNewer(latest, app.getVersion())) return;
-    // electron-builder's portable launcher sets this variable; the installed app does not have it.
+    // The portable's launcher (desktop/portable.nsi) sets this variable; the installed app does not have it.
     const file = process.env.PORTABLE_EXECUTABLE_FILE ? 'TodoEnUno-Portable.exe' : 'TodoEnUno-Instalador.msi';
     const { response: choice } = await dialog.showMessageBox(window, {
       type: 'info',
@@ -160,7 +173,7 @@ function openWindow(origin) {
     height: 820,
     minWidth: 360,
     minHeight: 480,
-    backgroundColor: '#0e1016',
+    backgroundColor: '#121211',
     title: 'TodoEnUno',
     icon: join(DIST, 'icon-512.png'),
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
@@ -207,12 +220,11 @@ else {
         })
         .catch(() => callback({}));
     });
-    const tools = await downloadTools();
-    const ffmpeg = tools.ffmpegLocation ? join(tools.ffmpegLocation, 'ffmpeg.exe') : 'ffmpeg';
     const components = createComponents(join(app.getPath('userData'), 'componentes'));
+    const { ffmpeg, download } = programs(components);
     openWindow(
       await startServer({
-        download: createDownloadHandler(tools),
+        download,
         ffmpeg: createFFmpegHandler(ffmpeg),
         components,
         componentTools: createComponentTools(components, ffmpeg),

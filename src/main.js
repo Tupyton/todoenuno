@@ -106,11 +106,19 @@ function home() {
     h(
       'div',
       { class: 'hero' },
-      h('h1', {}, 'Todas tus herramientas, ', h('em', {}, 'en un solo lugar')),
-      h('p', {}, 'Imágenes, PDF, video, audio y texto. Gratis y privado: los archivos no salen de tu equipo.'),
+      h(
+        'div',
+        { class: 'hero-head' },
+        h(
+          'div',
+          { class: 'hero-copy' },
+          h('h1', {}, 'Todas tus herramientas, ', h('em', {}, 'en un solo lugar')),
+          h('p', {}, 'Imágenes, PDF, video, audio y texto. Gratis y privado: los archivos no salen de tu equipo.'),
+        ),
+        !DESKTOP && !ANDROID && WINDOWS_DOWNLOAD && windowsDownload(),
+      ),
       search,
       chips,
-      !DESKTOP && !ANDROID && WINDOWS_DOWNLOAD && windowsDownload(),
     ),
     ...sections.map((s) => s.el),
     empty,
@@ -126,10 +134,14 @@ function androidLink() {
 
 const windowsDownload = () =>
   h(
-    'p',
+    'div',
     { class: 'get-app' },
-    h('a', { class: 'btn primary', href: WINDOWS_DOWNLOAD }, 'Descargar para Windows'),
-    ANDROID_DOWNLOAD && androidLink(),
+    h(
+      'div',
+      { class: 'get-app-btns' },
+      h('a', { class: 'btn primary', href: WINDOWS_DOWNLOAD }, 'Descargar para Windows'),
+      ANDROID_DOWNLOAD && androidLink(),
+    ),
     WINDOWS_PORTABLE && h('a', { class: 'portable', href: WINDOWS_PORTABLE }, 'o Windows portable, sin instalar'),
   );
 

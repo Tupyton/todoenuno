@@ -27,11 +27,14 @@ jobs:
       - name: Compilar el sitio
         run: npm run build
 
-      - name: Descargar yt-dlp y FFmpeg
+      - name: Descargar FFmpeg
         run: npm run desktop:binaries
 
-      - name: Compilar instalador y portable
+      - name: Compilar instalador y ZIP
         run: npx electron-builder --win --x64 --publish never
+
+      - name: Compilar portable
+        run: node scripts/portable.mjs
 
       - name: Preparar los archivos
         shell: bash

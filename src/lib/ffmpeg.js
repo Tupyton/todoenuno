@@ -1,9 +1,15 @@
-import { DESKTOP } from '../env.js';
+import { ANDROID, DESKTOP } from '../env.js';
 import { base, ext } from '../ui.js';
 
-// Served by the site itself; scripts/ffmpeg-core.mjs puts the files in public/ffmpeg.
+// The core's JavaScript is served by the site itself (scripts/ffmpeg-core.mjs puts it in public/ffmpeg).
 const coreURL = new URL('/ffmpeg/ffmpeg-core.js', location.href).href;
-const wasmURL = new URL('/ffmpeg/ffmpeg-core.wasm', location.href).href;
+// Its 32 MB wasm (7 MB compressed) is too big to ship with the website: it is downloaded from jsDelivr,
+// at the installed version and checked against its hash (vite.config.js), the first time a tool needs it
+// and kept in the Cache API for offline use. The Android app carries it (scripts/android-web.mjs).
+const CORE = __FFMPEG_CORE__;
+const LOCAL_WASM = new URL('/ffmpeg/ffmpeg-core.wasm', location.href).href;
+const CDN_WASM = `https://cdn.jsdelivr.net/npm/@ffmpeg/core@${CORE.version}/dist/esm/ffmpeg-core.wasm`;
+const CACHE = `todoenuno-ffmpeg-${CORE.version}`; // Spared by the service worker (vite.config.js).
 
 const MIME = {
   mp4: 'video/mp4',
@@ -17,15 +23,50 @@ const MIME = {
   m4a: 'audio/mp4',
   wav: 'audio/wav',
   ogg: 'audio/ogg',
+  opus: 'audio/ogg',
   flac: 'audio/flac',
 };
+
+/** The wasm as a Blob: from the cache, or downloaded and cached. */
+async function wasmBlob() {
+  let cache = null;
+  try {
+    cache = await caches.open(CACHE);
+    const hit = await cache.match(CDN_WASM);
+    if (hit) return await hit.blob();
+  } catch {
+    // No Cache API (private window): download every time.
+  }
+  let response;
+  try {
+    response = await fetch(CDN_WASM, { integrity: CORE.sha256 });
+  } catch {
+    throw new Error('las herramientas de video y audio descargan su motor (unos 7 MB) la primera vez y necesitan conexión a internet');
+  }
+  if (!response.ok) throw new Error(`no se pudo descargar el motor (${response.status})`);
+  if (cache) {
+    await cache.put(CDN_WASM, response.clone()).catch(() => {});
+    // Earlier versions of the site cached the wasm under its own address.
+    cache.delete(LOCAL_WASM).catch(() => {});
+  }
+  return response.blob();
+}
 
 let loading;
 function getFFmpeg() {
   loading ??= (async () => {
     const { FFmpeg } = await import('@ffmpeg/ffmpeg');
     const ffmpeg = new FFmpeg();
-    await ffmpeg.load({ coreURL, wasmURL });
+    if (ANDROID) {
+      await ffmpeg.load({ coreURL, wasmURL: LOCAL_WASM });
+      return ffmpeg;
+    }
+    const wasmURL = URL.createObjectURL(await wasmBlob());
+    try {
+      await ffmpeg.load({ coreURL, wasmURL });
+    } finally {
+      URL.revokeObjectURL(wasmURL);
+    }
     return ffmpeg;
   })().catch((error) => {
     loading = undefined;

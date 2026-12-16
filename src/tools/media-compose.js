@@ -261,6 +261,7 @@ export default [
     cat: 'video',
     action: 'Añadir texto',
     files: { accept: 'video/*' },
+    timeline: { start: 'start', end: 'end' },
     fields: [
       { key: 'text', label: 'Texto', type: 'textarea' },
       {

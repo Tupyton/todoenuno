@@ -2,6 +2,8 @@ package app.netlify.todoenunoapp;
 
 import android.os.Bundle;
 
+import androidx.core.content.ContextCompat;
+
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -22,5 +24,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(StickersPlugin.class);
         registerPlugin(AppStatePlugin.class);
         super.onCreate(savedInstanceState);
+        // Until the page draws itself, the WebView shows its own background: the page's colour, light or
+        // dark as the phone is, instead of plain white or black.
+        getBridge().getWebView().setBackgroundColor(ContextCompat.getColor(this, R.color.app_background));
     }
 }

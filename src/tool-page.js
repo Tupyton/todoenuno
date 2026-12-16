@@ -1,6 +1,7 @@
 import { ANDROID } from './env.js';
 import { canShare, saveFile, shareFile } from './lib/platform.js';
 import { draft, newId, reloadForUpdate } from './lib/session.js';
+import { timeline } from './lib/timeline.js';
 import { h, formatBytes, clamp, base, ext } from './ui.js';
 
 const PDF_PAGES = 30; // pages in a PDF preview's row of thumbnails
@@ -217,6 +218,8 @@ export function fileZone(spec, onChange) {
       const el = isPdf(files[0]) ? pdfPreview(files[0]) : mediaEl(files[0].type, previewUrl);
       if (el) preview.append(el);
       else clearPreview();
+      // Tools that pick a moment or a part of a video or audio get a timeline under the player.
+      if (spec.timeline && (el?.tagName === 'VIDEO' || el?.tagName === 'AUDIO')) preview.append(spec.timeline(el));
     }
     onChange?.(files);
   }
@@ -431,7 +434,7 @@ export function resultView(onRename) {
 let collecting = null;
 
 export function fieldEl(field, values, onInput) {
-  const { key, label, type = 'text', value, options, hint, ...attrs } = field;
+  const { key, label, type = 'text', value, options, hint, when, ...attrs } = field;
   const numeric = type === 'number' || type === 'range';
   const read = (input) => (type === 'checkbox' ? input.checked : numeric ? Number(input.value) : input.value);
 
@@ -538,7 +541,7 @@ async function processFolder(tool, values, setStatus) {
 
 /**
  * Renders a declarative tool:
- * { files?: {accept, multiple, optional}, text?: true|{placeholder}, fields?, live?, action?, note?, folder?, run(ctx) }
+ * { files?: {accept, multiple, optional}, text?: true|{placeholder}, fields?, panel?, timeline?, live?, action?, note?, folder?, run(ctx) }
  * (`folder: false` hides "Procesar una carpeta" for tools whose result is not a file),
  * or a custom one with `render(root)`. Returns a cleanup function.
  */
@@ -612,11 +615,26 @@ function buildTool(tool, root, store, saved) {
     status.classList.toggle('error', !!isError);
   };
   const onInput = () => {
+    showFields();
     persist();
     if (tool.live) run();
   };
 
-  const zone = tool.files && fileZone(tool.files, onInput);
+  const fields = (tool.fields || []).map((f) => fieldEl({ ...f, value: saved?.values?.[f.key] ?? f.value }, values, onInput));
+  /** The input of the field with that key, for the timeline (`tool.timeline`: { start, end } / { start, length } / { at }). */
+  /** Fields with `when(values)` are shown only while it is true (audio quality only for audio…). */
+  function showFields() {
+    (tool.fields || []).forEach((f, i) => {
+      if (f.when) fields[i].hidden = !f.when(values);
+    });
+  }
+  showFields();
+  const inputOf = (key) => fields[(tool.fields || []).findIndex((f) => f.key === key)]?.querySelector('input, select, textarea');
+  /** `tool.panel({ values, control })`: an element of the tool's own under its fields (`control(key)` is a field's input). */
+  const panel = tool.panel?.({ values, control: inputOf });
+  const timelineFor =
+    tool.timeline && ((media) => timeline(media, Object.fromEntries(Object.entries(tool.timeline).map(([role, key]) => [role, inputOf(key)]))));
+  const zone = tool.files && fileZone({ ...tool.files, timeline: timelineFor }, onInput);
   const textIn =
     tool.text &&
     h('textarea', {
@@ -627,7 +645,6 @@ function buildTool(tool, root, store, saved) {
       oninput: onInput,
     });
   if (textIn && typeof saved?.text === 'string') textIn.value = saved.text;
-  const fields = (tool.fields || []).map((f) => fieldEl({ ...f, value: saved?.values?.[f.key] ?? f.value }, values, onInput));
   const button = !tool.live && h('button', { type: 'button', class: 'btn primary', onclick: run }, tool.action || 'Procesar');
   const folderButton =
     button &&
@@ -711,6 +728,7 @@ function buildTool(tool, root, store, saved) {
       zone?.el,
       textIn,
       fields.length > 0 && h('div', { class: 'fields' }, fields),
+      panel,
       tool.note && h('p', { class: 'note' }, tool.note),
       folderButton ? h('div', { class: 'result-row' }, button, folderButton) : button,
       bar,

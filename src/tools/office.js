@@ -307,6 +307,43 @@ async function csvToExcel({ file }) {
   return { blob: new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name: `${base(file.name)}.xlsx` };
 }
 
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+/** JSON (a list of objects, or of lists) to a sheet; a spreadsheet to JSON, one list of objects per sheet. */
+async function jsonExcel({ file }) {
+  const XLSX = await xlsx();
+  if (/\.json$/i.test(file.name) || file.type === 'application/json') {
+    let data;
+    try {
+      data = JSON.parse(await file.text());
+    } catch (error) {
+      throw new Error(`JSON no válido: ${error.message}`);
+    }
+    // { "Hoja": [...] } gives one sheet per key; a single list, one sheet.
+    const sheets = Array.isArray(data) ? { Hoja1: data } : data;
+    const book = XLSX.utils.book_new();
+    for (const [name, rows] of Object.entries(sheets)) {
+      if (!Array.isArray(rows)) throw new Error('El JSON debe ser una lista de objetos, o un objeto con una lista por hoja.');
+      // Nested values do not fit in a cell: they are written as JSON text.
+      const flat = rows.map((row) =>
+        Array.isArray(row)
+          ? row.map((c) => (c && typeof c === 'object' ? JSON.stringify(c) : c))
+          : row && typeof row === 'object'
+            ? Object.fromEntries(Object.entries(row).map(([k, c]) => [k, c && typeof c === 'object' ? JSON.stringify(c) : c]))
+            : { valor: row },
+      );
+      const sheet = Array.isArray(flat[0]) ? XLSX.utils.aoa_to_sheet(flat) : XLSX.utils.json_to_sheet(flat);
+      XLSX.utils.book_append_sheet(book, sheet, name.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Hoja');
+    }
+    const bytes = XLSX.write(book, { type: 'array', bookType: 'xlsx', compression: true });
+    return { blob: new Blob([bytes], { type: XLSX_TYPE }), name: `${base(file.name)}.xlsx` };
+  }
+  const book = XLSX.read(await file.arrayBuffer(), { cellDates: true });
+  const sheets = Object.fromEntries(book.SheetNames.map((name) => [name, XLSX.utils.sheet_to_json(book.Sheets[name], { defval: null })]));
+  const json = JSON.stringify(book.SheetNames.length === 1 ? sheets[book.SheetNames[0]] : sheets, null, 2);
+  return [json, { blob: new Blob([json], { type: 'application/json' }), name: `${base(file.name)}.json` }];
+}
+
 /* PDF to Word */
 
 /** Product of two PDF transforms ([a, b, c, d, e, f]). */
@@ -495,5 +532,15 @@ export default [
     files: { accept: '.csv,.tsv,.txt,text/csv', preview: false },
     action: 'Convertir a Excel',
     run: csvToExcel,
+  },
+  {
+    id: 'json-excel',
+    cat: 'documentos',
+    name: 'JSON ↔ Excel',
+    desc: 'Convierte una lista JSON en hoja de cálculo, o un Excel en JSON.',
+    files: { accept: '.json,application/json,.xlsx,.xlsm', preview: false },
+    action: 'Convertir',
+    note: 'Un JSON con varias listas ({ "Hoja1": [...], "Hoja2": [...] }) da una hoja por lista; un Excel con varias hojas da un objeto con una lista por hoja.',
+    run: jsonExcel,
   },
 ];

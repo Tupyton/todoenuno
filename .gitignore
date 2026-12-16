@@ -4,6 +4,7 @@ public/ffmpeg
 public/libarchive
 release
 desktop/bin
+desktop/componentes
 
 # Android: copy of dist for the app, and the signing key, which never goes in the repository
 www/

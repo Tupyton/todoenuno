@@ -12,7 +12,7 @@
     "prebuild": "node scripts/ffmpeg-core.mjs && node scripts/libarchive.mjs",
     "desktop": "npm run build && electron .",
     "desktop:binaries": "node scripts/desktop-binaries.mjs",
-    "desktop:win": "npm run build && npm run desktop:binaries && electron-builder --win --x64",
+    "desktop:win": "npm run build && npm run desktop:binaries && electron-builder --win --x64 && node scripts/portable.mjs",
     "android": "npm run build && node scripts/android-web.mjs && cap sync android"
   },
   "dependencies": {
@@ -59,7 +59,6 @@
       "server/**",
       "package.json",
       "!node_modules/**",
-      "!dist/_headers",
       "!dist/sw.js"
     ],
     "asar": true,
@@ -67,12 +66,6 @@
       "target": [
         {
           "target": "msi",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "portable",
           "arch": [
             "x64"
           ]
@@ -99,9 +92,6 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "TodoEnUno"
-    },
-    "portable": {
-      "artifactName": "TodoEnUno-Portable.${ext}"
     },
     "linux": {
       "target": [

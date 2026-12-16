@@ -34,7 +34,7 @@ const VIDEO_CODECS = {
   avi: ['-c:v', 'mpeg4', '-q:v', '5', '-c:a', 'libmp3lame'],
 };
 
-const AUDIO_CODECS = { mp3: 'libmp3lame', m4a: 'aac', wav: 'pcm_s16le', ogg: 'libvorbis', flac: 'flac' };
+const AUDIO_CODECS = { mp3: 'libmp3lame', m4a: 'aac', wav: 'pcm_s16le', ogg: 'libvorbis', opus: 'libopus', flac: 'flac' };
 const audioCodec = (fmt, kbps) => ['-c:a', AUDIO_CODECS[fmt], ...(fmt === 'wav' || fmt === 'flac' ? [] : ['-b:a', `${kbps}k`])];
 
 const audioFormat = {
@@ -46,7 +46,8 @@ const audioFormat = {
     ['mp3', 'MP3'],
     ['m4a', 'M4A (AAC)'],
     ['wav', 'WAV'],
-    ['ogg', 'OGG'],
+    ['ogg', 'OGG (Vorbis)'],
+    ['opus', 'Opus'],
     ['flac', 'FLAC'],
   ],
 };
@@ -110,7 +111,8 @@ const FFMPEG_NOTE = DESKTOP
 
 /** Declares an FFmpeg tool. `build(v, file)` returns { pre, args, outExt }. */
 const ffmpegTool = ({ build, ...tool }) => ({
-  files: { accept: tool.cat === 'audio' ? 'audio/*,video/*' : 'video/*' },
+  // .opus by name too: some systems give those files no audio type.
+  files: { accept: tool.cat === 'audio' ? 'audio/*,video/*,.opus' : 'video/*' },
   note: FFMPEG_NOTE,
   ...tool,
   run: ({ file, v, progress }) => runFFmpeg({ file, progress, suffix: tool.id.split('-').pop(), ...build(v, file) }),
@@ -224,6 +226,7 @@ export default [
     desc: 'Corta un fragmento indicando inicio y fin.',
     cat: 'video',
     action: 'Recortar',
+    timeline: { start: 'start', end: 'end' },
     fields: [
       startField,
       endField,
@@ -310,6 +313,7 @@ export default [
     desc: 'Convierte un fragmento de video en un GIF animado.',
     cat: 'video',
     action: 'Crear GIF',
+    timeline: { start: 'start', length: 'duration' },
     fields: [
       { ...startField, hint: 'Segundos o mm:ss.' },
       { key: 'duration', label: 'Duración (s)', type: 'number', min: 0.1, step: 0.1, value: 5 },
@@ -367,6 +371,7 @@ export default [
     desc: 'Guarda un instante del video como imagen PNG.',
     cat: 'video',
     action: 'Capturar',
+    timeline: { at: 'at' },
     fields: [{ key: 'at', label: 'Instante', value: '0', hint: 'Segundos o mm:ss.' }],
     build: (v) => ({ pre: ['-ss', time(v.at, 'El instante', true)], args: ['-frames:v', '1'], outExt: 'png' }),
   }),
@@ -445,7 +450,7 @@ export default [
   ffmpegTool({
     id: 'audio-convertir',
     name: 'Convertir audio',
-    desc: 'Cambia entre MP3, M4A, WAV, OGG y FLAC.',
+    desc: 'Cambia entre MP3, M4A, WAV, OGG, Opus y FLAC.',
     cat: 'audio',
     action: 'Convertir',
     fields: [audioFormat, bitrate],
@@ -457,6 +462,7 @@ export default [
     desc: 'Corta un fragmento de un audio.',
     cat: 'audio',
     action: 'Recortar',
+    timeline: { start: 'start', end: 'end' },
     fields: [startField, endField, audioFormat, bitrate],
     build(v) {
       const pre = range(time(v.start, 'El inicio'), time(v.end, 'El fin'));

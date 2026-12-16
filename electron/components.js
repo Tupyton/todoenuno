@@ -20,7 +20,12 @@ export const COMPONENTS = {
   ghostscript: { file: 'ghostscript.zip', size: 13919788, sha256: '9e95d0e4acf3c6ec5f3f096c731bb6f9df9a5c42b741961c5f6e08d0c5cc2578' },
   ort: { file: 'ort.zip', size: 3826595, sha256: '8335256f0fb6ec9d7687f976fa144aeb99096f13c70cd6f120dc0e943a133b42' },
   silueta: { file: 'silueta.onnx', size: 44173029, sha256: '75da6c8d2f8096ec743d071951be73b4a8bc7b3e51d9a6625d63644f90ffeedb' },
+  // Made by scripts/desktop-binaries.mjs. Outside Windows the system's own yt-dlp is used.
+  'yt-dlp': { file: 'yt-dlp.exe', size: 23575744, sha256: 'f5389d3698ecde4ef06f4e6b1ce0294fe9ac1396228c8990b8d3416d6d177a7d', system: true },
 };
+
+/** Components the system provides on this computer: on Linux and macOS, yt-dlp. */
+const fromSystem = (name) => COMPONENTS[name].system && process.platform !== 'win32';
 
 const TYPES = { '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm', '.onnx': 'application/octet-stream' };
 
@@ -31,7 +36,10 @@ export function createComponents(folder) {
 
   /** Where a component lives once installed: its folder (zips) or its file. */
   const path = (name) => join(folder, zip(name) ? name : COMPONENTS[name].file);
-  const installed = (name) => existsSync(path(name));
+
+  /** The command that runs a single-program component, or the system's own program of that name. */
+  const program = (name) => (fromSystem(name) ? name : path(name));
+  const installed = (name) => fromSystem(name) || existsSync(path(name));
 
   /** Extracts with the tar.exe Windows 10 and later include (it reads zips), or unzip elsewhere. */
   function unzip(file, to) {
@@ -122,5 +130,5 @@ export function createComponents(folder) {
       .pipe(res);
   }
 
-  return { path, install, handle, serve };
+  return { path, program, install, handle, serve };
 }

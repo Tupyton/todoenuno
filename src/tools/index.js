@@ -13,6 +13,11 @@ import speech from './speech.js';
 import fonts from './fonts.js';
 import scanner from './scanner.js';
 import extras from './extras.js';
+import imageLayout from './image-layout.js';
+import pdfLayout from './pdf-layout.js';
+import mediaAudio from './media-audio.js';
+import codes from './codes.js';
+import ocr from './ocr.js';
 
 export const categories = [
   { id: 'descargas', name: 'Descargas' },
@@ -25,4 +30,7 @@ export const categories = [
   { id: 'utilidades', name: 'Utilidades' },
 ];
 
-export const tools = [...download, ...image, ...photoMetadata, ...imageEditors, ...pdf, ...pdfEditors, ...office, ...scanner, ...media, ...mediaCompose, ...text, ...speech, ...utilities, ...fonts, ...extras];
+export const tools = [
+  ...download, ...image, ...photoMetadata, ...imageEditors, ...imageLayout, ...pdf, ...pdfEditors, ...pdfLayout, ...office, ...scanner,
+  ...media, ...mediaCompose, ...mediaAudio, ...text, ...ocr, ...speech, ...utilities, ...codes, ...fonts, ...extras,
+];

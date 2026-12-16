@@ -23,6 +23,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -35,7 +36,16 @@ import kotlin.Unit;
  */
 @CapacitorPlugin(name = "Downloader")
 public class DownloaderPlugin extends Plugin {
-    private static final Set<String> HEIGHTS = Set.of("2160", "1440", "1080", "720", "480", "360");
+    // The same choices as server/downloader.js; anything else falls back to the first.
+    private static final List<String> AUDIO_FORMATS = List.of("mp3", "m4a", "wav", "ogg", "opus", "flac", "best");
+    private static final Set<String> LOSSY = Set.of("mp3", "m4a", "ogg", "opus");
+    // kbps; anything else is the best VBR (0).
+    private static final Set<String> BITRATES = Set.of("320", "256", "192", "160", "128", "96", "64");
+    private static final List<String> VIDEO_FORMATS = List.of("mp4", "webm", "mkv", "mov", "avi");
+
+    private static String oneOf(String value, List<String> list) {
+        return list.contains(value) ? value : list.get(0);
+    }
     private static final String FOLDER = "TodoEnUno";
 
     // One download at a time: yt-dlp and FFmpeg already use the whole connection and processor.
@@ -65,6 +75,10 @@ public class DownloaderPlugin extends Plugin {
         String url = call.getString("url", "");
         String kind = "audio".equals(call.getString("kind")) ? "audio" : "video";
         String quality = call.getString("quality", "");
+        String audioQuality = call.getString("audioQuality", "");
+        String audioFormat = oneOf(call.getString("audioFormat", ""), AUDIO_FORMATS);
+        String videoFormat = oneOf(call.getString("videoFormat", ""), VIDEO_FORMATS);
+        boolean h264 = "h264".equals(call.getString("videoCodec"));
         // http(s) only: keeps yt-dlp away from files on the phone and other schemes.
         Uri parsed = Uri.parse(url);
         if (!"http".equals(parsed.getScheme()) && !"https".equals(parsed.getScheme())) {
@@ -83,12 +97,23 @@ public class DownloaderPlugin extends Plugin {
                 request.addOption("-o", new File(dir, "%(title).100B.%(ext)s").getAbsolutePath());
                 if (kind.equals("audio")) {
                     request.addOption("-x");
-                    request.addOption("--audio-format", "mp3");
-                    request.addOption("--audio-quality", "0");
+                    // yt-dlp calls Vorbis in an OGG file "vorbis".
+                    request.addOption("--audio-format", audioFormat.equals("ogg") ? "vorbis" : audioFormat);
+                    if (LOSSY.contains(audioFormat)) {
+                        request.addOption("--audio-quality", BITRATES.contains(audioQuality) ? audioQuality + "K" : "0");
+                    }
                 } else {
-                    String limit = HEIGHTS.contains(quality) ? "[height<=" + quality + "]" : "";
+                    // Any height the video has (the page lists them); empty is the best.
+                    String limit = quality.matches("\\d{2,4}") ? "[height<=" + quality + "]" : "";
                     request.addOption("-f", "bv*" + limit + "+ba/b" + limit + "/b");
-                    request.addOption("--merge-output-format", "mp4");
+                    // Streams that fit the container (see containerArgs in server/downloader.js): WebM wants
+                    // VP9 and Opus, MOV and AVI H.264, and the rest the best unless H.264 was asked for.
+                    if (videoFormat.equals("webm")) request.addOption("-S", "vcodec:vp9,acodec:opus");
+                    else if (h264 || videoFormat.equals("mov") || videoFormat.equals("avi")) request.addOption("-S", "vcodec:h264,acodec:m4a");
+                    request.addOption("--merge-output-format", videoFormat.equals("avi") ? "mkv" : videoFormat);
+                    // WebM and AVI are converted when the site has other streams; the rest are only remuxed.
+                    boolean convert = videoFormat.equals("webm") || videoFormat.equals("avi");
+                    request.addOption(convert ? "--recode-video" : "--remux-video", videoFormat);
                 }
                 YoutubeDL.getInstance().execute(request, null, (progress, eta, line) -> {
                     JSObject event = new JSObject();
@@ -110,6 +135,36 @@ public class DownloaderPlugin extends Plugin {
                 call.reject("No se pudo descargar: " + lines[lines.length - 1]);
             } finally {
                 deleteAll(dir);
+            }
+        });
+    }
+
+    /**
+     * What yt-dlp knows of the video without downloading it (-J), as JSON text: the page reads the
+     * title, picture and available qualities from it, the same as with the desktop app.
+     */
+    @PluginMethod
+    public void info(PluginCall call) {
+        String url = call.getString("url", "");
+        Uri parsed = Uri.parse(url);
+        if (!"http".equals(parsed.getScheme()) && !"https".equals(parsed.getScheme())) {
+            call.reject("Solo se admiten URL http o https.");
+            return;
+        }
+        worker.execute(() -> {
+            try {
+                prepare();
+                YoutubeDLRequest request = new YoutubeDLRequest(url);
+                request.addOption("-J");
+                request.addOption("--no-playlist");
+                request.addOption("--no-warnings");
+                JSObject answer = new JSObject();
+                answer.put("json", YoutubeDL.getInstance().execute(request).getOut());
+                call.resolve(answer);
+            } catch (Exception error) {
+                String message = error.getMessage() == null ? error.toString() : error.getMessage();
+                String[] lines = message.trim().split("\n");
+                call.reject(lines[lines.length - 1]);
             }
         });
     }

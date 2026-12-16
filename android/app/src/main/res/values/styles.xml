@@ -13,6 +13,8 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <!-- The app's colour instead of black until the page appears. -->
+        <item name="android:windowBackground">@color/app_background</item>
     </style>
 
 
