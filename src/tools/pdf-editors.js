@@ -373,11 +373,25 @@ export default [
     cat: 'pdf',
     action: 'Proteger',
     files: { ...PDF, preview: false },
-    fields: [{ key: 'password', label: 'Contraseña', type: 'password', autocomplete: 'new-password' }],
-    note: 'Si olvidas la contraseña no hay forma de recuperar el PDF.',
+    fields: [
+      { key: 'password', label: 'Contraseña para abrirlo', type: 'password', autocomplete: 'new-password', hint: 'Vacía = se abre sin contraseña, pero con los permisos de abajo.' },
+      { key: 'confirm', label: 'Repite la contraseña', type: 'password', autocomplete: 'new-password', when: (v) => !!v.password },
+      { key: 'print', label: 'Permitir imprimir', type: 'checkbox', value: true },
+      { key: 'copy', label: 'Permitir copiar el texto', type: 'checkbox', value: true },
+      { key: 'modify', label: 'Permitir editarlo', type: 'checkbox', value: true },
+    ],
+    note: 'Si olvidas la contraseña no hay forma de recuperar el PDF. Los permisos los respetan los lectores de PDF habituales, pero no son una protección fuerte por sí solos.',
     async run({ file, v }) {
-      if (!v.password) throw new Error('Escribe una contraseña.');
-      return pdfBlob(await qpdf(file, ['--encrypt', v.password, v.password, '256', '--'], 'No se pudo proteger el PDF. Si ya tiene contraseña, quítasela primero.'), `${base(file.name)}-protegido.pdf`);
+      if (v.password && v.password !== v.confirm) throw new Error('Las dos contraseñas no coinciden.');
+      const limited = !v.print || !v.copy || !v.modify;
+      if (!v.password && !limited) throw new Error('Escribe una contraseña o quita algún permiso.');
+      // The owner password is what lifts the limits: a random one nobody knows, so they stay.
+      const owner = v.password && !limited ? v.password : crypto.randomUUID() + crypto.randomUUID();
+      const permissions = [`--print=${v.print ? 'full' : 'none'}`, `--extract=${v.copy ? 'y' : 'n'}`, `--modify=${v.modify ? 'all' : 'none'}`];
+      return pdfBlob(
+        await qpdf(file, ['--encrypt', v.password || '', owner, '256', ...permissions, '--'], 'No se pudo proteger el PDF. Si ya tiene contraseña, quítasela primero.'),
+        `${base(file.name)}-protegido.pdf`,
+      );
     },
   },
   {
