@@ -1,4 +1,4 @@
-import { encode, loadImage, makeCanvas } from '../lib/image.js';
+import { drawn, encode, loadImage, makeCanvas } from '../lib/image.js';
 import { fileZone, resultView } from '../tool-page.js';
 import { base, clamp, h } from '../ui.js';
 
@@ -25,10 +25,24 @@ async function collage({ files, v }) {
   ctx.fillStyle = v.bg;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.imageSmoothingQuality = 'high';
+  const radius = (Math.min(cw, ch) * (v.radius || 0)) / 100;
   for (const [i, file] of files.entries()) {
-    cover(ctx, await loadImage(file), gap + (i % cols) * (cw + gap), gap + Math.floor(i / cols) * (ch + gap), cw, ch);
+    const [x, y] = [gap + (i % cols) * (cw + gap), gap + Math.floor(i / cols) * (ch + gap)];
+    const img = await loadImage(file);
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(x, y, cw, ch, radius);
+    ctx.clip();
+    if (v.fit === 'contain') {
+      // The whole photo, centred in its cell, with the background around it.
+      const scale = Math.min(cw / img.naturalWidth, ch / img.naturalHeight);
+      const [w, ht] = [img.naturalWidth * scale, img.naturalHeight * scale];
+      ctx.drawImage(img, x + (cw - w) / 2, y + (ch - ht) / 2, w, ht);
+    } else cover(ctx, img, x, y, cw, ch);
+    ctx.restore();
   }
-  return { blob: await encode(canvas, 'image/jpeg', 0.92), name: 'collage.jpg' };
+  const type = v.format === 'image/png' || v.format === 'image/webp' ? v.format : 'image/jpeg';
+  return { blob: await encode(canvas, type, 0.92, v.bg), name: `collage.${{ 'image/png': 'png', 'image/webp': 'webp' }[type] || 'jpg'}` };
 }
 
 /** Splits text into lines no wider than `width` with the context's current font. */
@@ -353,14 +367,20 @@ async function heic({ files, v, progress }) {
   for (const [i, file] of files.entries()) {
     let converted;
     try {
-      converted = await heic2any({ blob: file, toType: v.format, quality: v.quality / 100 });
+      // heic2any makes JPG and PNG; WebP is drawn from the PNG.
+      converted = await heic2any({ blob: file, toType: v.format === 'image/webp' ? 'image/png' : v.format, quality: v.quality / 100 });
+      if (v.format === 'image/webp') {
+        converted = await Promise.all(
+          [converted].flat().map(async (blob) => encode(drawn(await loadImage(blob)), 'image/webp', v.quality / 100)),
+        );
+      }
     } catch (error) {
       throw new Error(`No se pudo convertir ${file.name}: ${error.message || 'no parece un archivo HEIC válido'}`);
     }
     // A HEIC can hold several pictures (bursts, live photos).
     const blobs = [converted].flat();
     blobs.forEach((blob, n) =>
-      results.push({ blob, name: `${base(file.name)}${blobs.length > 1 ? `-${n + 1}` : ''}.${v.format === 'image/png' ? 'png' : 'jpg'}` }),
+      results.push({ blob, name: `${base(file.name)}${blobs.length > 1 ? `-${n + 1}` : ''}.${{ 'image/png': 'png', 'image/webp': 'webp' }[v.format] || 'jpg'}` }),
     );
     progress((i + 1) / files.length);
   }
@@ -598,7 +618,7 @@ export default [
   {
     id: 'imagen-heic',
     name: 'HEIC a JPG',
-    desc: 'Convierte fotos de iPhone (HEIC/HEIF) a JPG o PNG.',
+    desc: 'Convierte fotos de iPhone (HEIC/HEIF) a JPG, PNG o WebP.',
     cat: 'imagen',
     action: 'Convertir',
     files: { accept: '.heic,.heif,image/heic,image/heif', multiple: true, preview: false },
@@ -610,10 +630,11 @@ export default [
         value: 'image/jpeg',
         options: [
           ['image/jpeg', 'JPG'],
-          ['image/png', 'PNG'],
+          ['image/png', 'PNG (sin pérdida)'],
+          ['image/webp', 'WebP (pesa menos)'],
         ],
       },
-      { key: 'quality', label: 'Calidad JPG', type: 'range', min: 40, max: 100, value: 90 },
+      { key: 'quality', label: 'Calidad (%)', type: 'range', min: 40, max: 100, value: 90, when: (v) => v.format !== 'image/png' },
     ],
     run: heic,
   },
@@ -624,6 +645,7 @@ export default [
     cat: 'imagen',
     action: 'Crear collage',
     files: IMAGES,
+    preview: 'all',
     fields: [
       { key: 'cols', label: 'Columnas', type: 'number', min: 1, max: 10, value: 2 },
       {
@@ -641,7 +663,29 @@ export default [
       },
       { key: 'cell', label: 'Ancho de cada foto (px)', type: 'number', min: 50, max: 2000, value: 600 },
       { key: 'gap', label: 'Separación (px)', type: 'number', min: 0, max: 200, value: 12 },
+      {
+        key: 'fit',
+        label: 'Cada foto',
+        type: 'select',
+        value: 'cover',
+        options: [
+          ['cover', 'Llena su hueco (recorta los bordes)'],
+          ['contain', 'Entera, con fondo alrededor'],
+        ],
+      },
+      { key: 'radius', label: 'Esquinas redondeadas (%)', type: 'range', min: 0, max: 50, value: 0 },
       { key: 'bg', label: 'Color de fondo', type: 'color', value: '#ffffff' },
+      {
+        key: 'format',
+        label: 'Formato de salida',
+        type: 'select',
+        value: 'image/jpeg',
+        options: [
+          ['image/jpeg', 'JPG'],
+          ['image/png', 'PNG'],
+          ['image/webp', 'WebP (pesa menos)'],
+        ],
+      },
     ],
     run: collage,
   },

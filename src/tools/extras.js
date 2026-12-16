@@ -136,7 +136,80 @@ async function model(url) {
   return { ort, session };
 }
 
-async function removeBackground({ file, progress }) {
+/** The model's mask of each picture, so changing an option does not run the model again. */
+const masks = new WeakMap();
+
+/** A SIDE × SIDE canvas whose alpha is the subject: opaque where it is, transparent elsewhere. */
+async function subjectMask(file, progress) {
+  if (!masks.has(file)) masks.set(file, findSubject(file, progress).catch((error) => (masks.delete(file), Promise.reject(error))));
+  return masks.get(file);
+}
+
+/** Smallest box around the opaque pixels of `canvas`, or null when there are none. */
+function opaqueBox(canvas) {
+  const { width: w, height: ht } = canvas;
+  const data = canvas.getContext('2d').getImageData(0, 0, w, ht).data;
+  let [x0, y0, x1, y1] = [w, ht, -1, -1];
+  for (let y = 0; y < ht; y++) {
+    for (let x = 0; x < w; x++) {
+      if (data[(y * w + x) * 4 + 3] > 24) {
+        x0 = Math.min(x0, x);
+        x1 = Math.max(x1, x);
+        y0 = Math.min(y0, y);
+        y1 = Math.max(y1, y);
+      }
+    }
+  }
+  return x1 < 0 ? null : [x0, y0, x1 - x0 + 1, y1 - y0 + 1];
+}
+
+/**
+ * The picture without its background. `v` (all optional): `fill` transparent | color | blur, `color`,
+ * `trim` (crop to the subject with a small margin) and `format` image/png | image/webp.
+ */
+async function removeBackground({ file, v = {}, progress = () => {} }) {
+  const mask = await subjectMask(file, progress);
+  const img = await loadImage(file);
+  // The mask is scaled up to the picture and keeps only the subject.
+  let result = drawn(img);
+  const ctx = result.getContext('2d');
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(mask, 0, 0, result.width, result.height);
+  if (v.trim) {
+    const box = opaqueBox(result);
+    if (box) {
+      const pad = Math.round(Math.max(box[2], box[3]) * 0.04);
+      const [x, y] = [Math.max(0, box[0] - pad), Math.max(0, box[1] - pad)];
+      const [w, ht] = [Math.min(result.width - x, box[2] + pad * 2), Math.min(result.height - y, box[3] + pad * 2)];
+      const cut = makeCanvas(w, ht);
+      cut.getContext('2d').drawImage(result, x, y, w, ht, 0, 0, w, ht);
+      result = cut;
+      result.offset = [x, y];
+    }
+  }
+  if (v.fill === 'color' || v.fill === 'blur') {
+    const behind = makeCanvas(result.width, result.height);
+    const bctx = behind.getContext('2d');
+    if (v.fill === 'color') {
+      bctx.fillStyle = v.color || '#ffffff';
+      bctx.fillRect(0, 0, behind.width, behind.height);
+    } else {
+      // The original picture, blurred, as a portrait-mode background.
+      const [x, y] = result.offset || [0, 0];
+      bctx.filter = `blur(${Math.round(Math.max(img.naturalWidth, img.naturalHeight) / 80)}px)`;
+      bctx.drawImage(img, -x, -y);
+      bctx.filter = 'none';
+    }
+    bctx.drawImage(result, 0, 0);
+    result = behind;
+  }
+  const type = v.format === 'image/webp' ? 'image/webp' : v.format === 'image/jpeg' && v.fill !== 'transparent' && v.fill ? 'image/jpeg' : 'image/png';
+  const ext = { 'image/webp': 'webp', 'image/jpeg': 'jpg' }[type] || 'png';
+  return { blob: await encode(result, type, 0.92), name: renamed(file, 'sin-fondo', ext) };
+}
+
+async function findSubject(file, progress) {
   const [downloading, working] = halves(progress);
   const { ort, session: s } = await model(await modelUrl(downloading));
   working(0.2);
@@ -167,13 +240,8 @@ async function removeBackground({ file, progress }) {
   const maskData = maskCtx.createImageData(SIDE, SIDE);
   for (let p = 0; p < area; p++) maskData.data[p * 4 + 3] = ((prediction[p] - lo) / (hi - lo || 1)) * 255;
   maskCtx.putImageData(maskData, 0, 0);
-  // The mask is scaled up to the picture and keeps only the subject.
-  const result = drawn(img);
-  const ctx = result.getContext('2d');
-  ctx.globalCompositeOperation = 'destination-in';
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(mask, 0, 0, result.width, result.height);
-  return { blob: await encode(result, 'image/png'), name: renamed(file, 'sin-fondo', 'png') };
+  working(1);
+  return mask;
 }
 
 /*
@@ -386,14 +454,47 @@ export default [
     name: 'Quitar fondo',
     desc: 'Deja solo a la persona u objeto principal, con fondo transparente.',
     cat: 'imagen',
-    files: { accept: 'image/*' },
+    files: { accept: 'image/*', multiple: true },
+    preview: true,
+    fields: [
+      {
+        key: 'fill',
+        label: 'Fondo',
+        type: 'select',
+        value: 'transparent',
+        options: [
+          ['transparent', 'Transparente'],
+          ['color', 'Un color'],
+          ['blur', 'La foto desenfocada (modo retrato)'],
+        ],
+      },
+      { key: 'color', label: 'Color del fondo', type: 'color', value: '#ffffff', when: (v) => v.fill === 'color' },
+      { key: 'trim', label: 'Recortar al contorno de la persona u objeto', type: 'checkbox', value: false },
+      {
+        key: 'format',
+        label: 'Formato de salida',
+        type: 'select',
+        value: 'image/png',
+        options: [
+          ['image/png', 'PNG'],
+          ['image/webp', 'WebP (pesa menos)'],
+          ['image/jpeg', 'JPG (sin transparencia)'],
+        ],
+      },
+    ],
     note: ANDROID
-      ? 'Usa bastante batería y procesador durante unos segundos por imagen; mejor con el teléfono cargado. La primera vez descarga 44 MB; después funciona sin conexión. El resultado es un PNG transparente.'
+      ? 'Usa bastante batería y procesador durante unos segundos por imagen; mejor con el teléfono cargado. La primera vez descarga 44 MB; después funciona sin conexión.'
       : DESKTOP
-        ? 'Funciona sin conexión. La primera vez descarga 48 MB. El resultado es un PNG transparente.'
-        : 'La imagen no sale de tu equipo. La primera vez descarga unos 50 MB, que el navegador guarda para las siguientes. El resultado es un PNG transparente.',
+        ? 'Funciona sin conexión. La primera vez descarga 48 MB.'
+        : 'La imagen no sale de tu equipo. La primera vez descarga unos 50 MB, que el navegador guarda para las siguientes.',
     action: 'Quitar fondo',
-    run: removeBackground,
+    run: async ({ files, v, progress }) => {
+      const results = [];
+      for (const [i, file] of files.entries()) {
+        results.push(await removeBackground({ file, v, progress: (p) => progress((i + (Number.isFinite(p) ? p : 0)) / files.length) }));
+      }
+      return results;
+    },
   },
   {
     id: 'imagen-sticker',
@@ -401,6 +502,7 @@ export default [
     desc: ANDROID ? 'Convierte fotos en stickers y añádelos a WhatsApp.' : 'Convierte una foto en un sticker para WhatsApp.',
     cat: 'imagen',
     files: { accept: 'image/*', multiple: true },
+    preview: true,
     fields: [
       { key: 'background', label: 'Quitar fondo', type: 'checkbox', value: true },
       { key: 'border', label: 'Borde blanco', type: 'checkbox', value: true },

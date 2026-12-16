@@ -233,6 +233,7 @@ export default [
     cat: 'imagen',
     files: { accept: 'image/*' },
     action: 'Crear hoja',
+    preview: true,
     fields: [
       {
         key: 'size',
@@ -283,6 +284,7 @@ export default [
     cat: 'imagen',
     files: { accept: 'image/*', multiple: true },
     action: 'Dividir',
+    preview: true,
     fields: [
       { key: 'rows', label: 'Filas', type: 'number', min: 1, max: 10, value: 1 },
       { key: 'cols', label: 'Columnas', type: 'number', min: 1, max: 10, value: 3 },
@@ -298,11 +300,12 @@ export default [
     cat: 'imagen',
     files: { accept: '.svg,image/svg+xml', multiple: true },
     action: 'Convertir',
+    preview: true,
     fields: [
       { key: 'format', label: 'Salida', type: 'select', value: 'image/png', options: [...IMAGE_FORMATS, ['svg', 'SVG limpio']] },
-      { key: 'width', label: 'Ancho (px)', type: 'number', min: 0, value: 1024, hint: '0 = tamaño original del SVG.' },
-      { key: 'background', label: 'Fondo de color en vez de transparente', type: 'checkbox', value: false },
-      { key: 'color', label: 'Color de fondo', type: 'color', value: '#ffffff' },
+      { key: 'width', label: 'Ancho (px)', type: 'number', min: 0, value: 1024, hint: '0 = tamaño original del SVG.', when: (v) => v.format !== 'svg' },
+      { key: 'background', label: 'Fondo de color en vez de transparente', type: 'checkbox', value: false, when: (v) => v.format !== 'svg' },
+      { key: 'color', label: 'Color de fondo', type: 'color', value: '#ffffff', when: (v) => v.format !== 'svg' && (v.background || v.format === 'image/jpeg') },
     ],
     run: svgConvert,
   },
