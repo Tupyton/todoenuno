@@ -434,8 +434,21 @@ function renderCensor(root, keep) {
     {},
     h('option', { value: 'pixel' }, 'Pixelar'),
     h('option', { value: 'blur' }, 'Difuminar'),
-    h('option', { value: 'black' }, 'Tapar en negro'),
+    h('option', { value: 'black' }, 'Tapar con un color'),
   );
+  const shape = h('select', {}, h('option', { value: 'rect' }, 'Rectángulo'), h('option', { value: 'ellipse' }, 'Óvalo (para caras)'));
+  const strength = h('input', { type: 'range', min: 1, max: 10, value: 6 });
+  const colour = h('input', { type: 'color', value: '#000000' });
+  const field = (label, input) => h('label', { class: 'field' }, h('span', {}, label), input);
+  const strengthField = field('Intensidad', strength);
+  const colourField = field('Color', colour);
+  const sync = () => {
+    strengthField.hidden = mode.value === 'black';
+    colourField.hidden = mode.value !== 'black';
+  };
+  mode.addEventListener('input', sync);
+  sync();
+  const settings = h('div', { class: 'fields' }, field('Efecto', mode), field('Forma', shape), strengthField, colourField);
   const stage = imageStage((loaded) => {
     file = loaded;
     undo.length = 0;
@@ -446,17 +459,24 @@ function renderCensor(root, keep) {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
   function censor(x, y, w, ht) {
+    ctx.save();
+    if (shape.value === 'ellipse') {
+      ctx.beginPath();
+      ctx.ellipse(x + w / 2, y + ht / 2, w / 2, ht / 2, 0, 0, Math.PI * 2);
+      ctx.clip();
+    }
     if (mode.value === 'black') {
-      ctx.fillStyle = '#000';
+      ctx.fillStyle = colour.value;
       ctx.fillRect(x, y, w, ht);
+      ctx.restore();
       return;
     }
-    // Both effects come from shrinking the area and stretching it back.
-    const blocks = mode.value === 'pixel' ? 12 : 6;
+    // Both effects come from shrinking the area and stretching it back: fewer blocks, stronger.
+    const level = Number(strength.value);
+    const blocks = mode.value === 'pixel' ? Math.round(28 - level * 2.4) : Math.round(14 - level * 1.1);
     const small = makeCanvas(Math.max(1, (w / Math.max(w, ht)) * blocks), Math.max(1, (ht / Math.max(w, ht)) * blocks));
     const sctx = small.getContext('2d');
     sctx.drawImage(canvas, x, y, w, ht, 0, 0, small.width, small.height);
-    ctx.save();
     ctx.imageSmoothingEnabled = mode.value === 'blur';
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(small, 0, 0, small.width, small.height, x, y, w, ht);
@@ -530,7 +550,7 @@ function renderCensor(root, keep) {
 
   root.append(
     stage.zone.el,
-    h('div', { class: 'fields' }, h('label', { class: 'field' }, h('span', {}, 'Efecto'), mode)),
+    settings,
     canvas,
     stage.status,
     actions,

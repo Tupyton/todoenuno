@@ -48,6 +48,13 @@ function renderSpeech(root) {
   const speed = h('input', { type: 'range', min: 0.5, max: 2, step: 0.1, value: 1 });
   const speedShown = h('output', {}, '1');
   speed.addEventListener('input', () => (speedShown.textContent = speed.value));
+  // Only the browser's voices take a pitch and a volume; the apps' audio files use the voice as it is.
+  const pitch = h('input', { type: 'range', min: 0.5, max: 2, step: 0.1, value: 1 });
+  const pitchShown = h('output', {}, '1');
+  pitch.addEventListener('input', () => (pitchShown.textContent = pitch.value));
+  const volume = h('input', { type: 'range', min: 0, max: 100, step: 5, value: 100 });
+  const volumeShown = h('output', {}, '100');
+  volume.addEventListener('input', () => (volumeShown.textContent = volume.value));
   const status = h('p', { class: 'status', role: 'status' });
   const out = resultView();
   const synth = !NATIVE && window.speechSynthesis;
@@ -75,6 +82,8 @@ function renderSpeech(root) {
       utterance.lang = chosen.lang;
     }
     utterance.rate = Number(speed.value);
+    utterance.pitch = Number(pitch.value);
+    utterance.volume = Number(volume.value) / 100;
     utterance.onend = () => setStatus('');
     utterance.onerror = (event) => event.error !== 'canceled' && event.error !== 'interrupted' && setStatus(`No se pudo leer el texto: ${event.error}`, true);
     setStatus('Leyendo…');
@@ -101,6 +110,27 @@ function renderSpeech(root) {
     ? h('button', { type: 'button', class: 'btn primary', onclick: generate }, 'Generar audio')
     : h('button', { type: 'button', class: 'btn primary', onclick: speakInBrowser }, 'Escuchar');
   const stop = synth && h('button', { type: 'button', class: 'btn', onclick: () => (synth.cancel(), setStatus('')) }, 'Detener');
+  const pause =
+    synth &&
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'btn',
+        onclick() {
+          if (synth.paused) {
+            synth.resume();
+            pause.textContent = 'Pausar';
+            setStatus('Leyendo…');
+          } else if (synth.speaking) {
+            synth.pause();
+            pause.textContent = 'Seguir';
+            setStatus('En pausa.');
+          }
+        },
+      },
+      'Pausar',
+    );
 
   if (NATIVE) {
     nativeVoices()
@@ -118,6 +148,8 @@ function renderSpeech(root) {
       { class: 'fields' },
       h('label', { class: 'field' }, h('span', {}, 'Voz'), voice),
       h('label', { class: 'field' }, h('span', {}, 'Velocidad ', speedShown), speed),
+      !NATIVE && h('label', { class: 'field' }, h('span', {}, 'Tono ', pitchShown), pitch),
+      !NATIVE && h('label', { class: 'field' }, h('span', {}, 'Volumen ', volumeShown), volume),
     ),
     h(
       'p',
@@ -128,7 +160,7 @@ function renderSpeech(root) {
         ? 'Usa las voces instaladas en Windows. Puedes añadir más en Configuración › Hora e idioma › Voz.'
         : 'Usa las voces de tu dispositivo y solo se puede escuchar. Para descargar el audio usa la versión para Windows.',
     ),
-    h('div', { class: 'result-row' }, button, stop),
+    h('div', { class: 'result-row' }, button, pause, stop),
     status,
     out.el,
   );
