@@ -7,31 +7,45 @@ import { base } from '../ui.js';
 const ONE = { accept: 'application/pdf,.pdf' };
 const MANY = { ...ONE, multiple: true };
 
-const pagesField = (label, hint) => ({ key: 'pages', label, placeholder: '1-3, 5, 8-10', hint });
+// `pick`: the PDF's thumbnails fill this field when tapped (tool-page.js).
+const pagesField = (label, hint) => ({ key: 'pages', label, placeholder: '1-3, 5, 8-10', hint, pick: true });
 
 function hexToRgb(hex, rgb) {
   const n = parseInt(hex.slice(1), 16);
   return rgb(((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255);
 }
 
-async function merge({ files, progress }) {
+async function merge({ files, v = {}, progress }) {
   if (files.length < 2) throw new Error('Selecciona al menos dos PDF.');
   const { PDFDocument } = await pdfLib();
   const doc = await PDFDocument.create();
   for (const [i, file] of files.entries()) {
     const src = await open(file);
-    (await doc.copyPages(src, src.getPageIndices())).forEach((page) => doc.addPage(page));
+    const pages = await doc.copyPages(src, src.getPageIndices());
+    pages.forEach((page) => doc.addPage(page));
+    // Printed on both sides, each document then starts on a new sheet.
+    const last = pages.at(-1);
+    if (v.blank && pages.length % 2 && i < files.length - 1) doc.addPage([last.getWidth(), last.getHeight()]);
     progress((i + 1) / files.length);
   }
-  return save(doc, 'unido.pdf');
+  const name = v.name?.trim() ? `${v.name.trim().replace(/\.pdf$/i, '')}.pdf` : 'unido.pdf';
+  return save(doc, name);
 }
 
 async function split({ file, v, progress }) {
   const src = await open(file);
   const total = src.getPageCount();
-  const groups = v.pages.trim()
-    ? v.pages.split(',').filter((part) => part.trim()).map((part) => parseRanges(part, total))
-    : src.getPageIndices().map((i) => [i]);
+  const all = src.getPageIndices();
+  const every = Math.max(1, Math.round(v.every) || 1);
+  const parts = Math.max(1, Math.min(total, Math.round(v.parts) || 2));
+  const groups =
+    v.mode === 'every'
+      ? Array.from({ length: Math.ceil(total / every) }, (_, i) => all.slice(i * every, (i + 1) * every))
+      : v.mode === 'parts'
+        ? Array.from({ length: parts }, (_, i) => all.slice(Math.round((i * total) / parts), Math.round(((i + 1) * total) / parts)))
+        : v.pages.trim()
+          ? v.pages.split(',').filter((part) => part.trim()).map((part) => parseRanges(part, total))
+          : all.map((i) => [i]);
   const results = [];
   for (const [i, group] of groups.entries()) {
     const label = group.length > 1 ? `${group[0] + 1}-${group.at(-1) + 1}` : `${group[0] + 1}`;
@@ -65,10 +79,11 @@ async function rotate({ file, v }) {
   return save(doc, `${base(file.name)}-rotado.pdf`);
 }
 
-const PAGE_SIZES = { a4: [595.28, 841.89], letter: [612, 792] };
+const PAGE_SIZES = { a4: [595.28, 841.89], letter: [612, 792], legal: [612, 1008], a5: [419.53, 595.28], a3: [841.89, 1190.55] };
+const MM = 72 / 25.4; // points in a millimetre
 
 async function imagesToPdf({ files, v, progress }) {
-  const { PDFDocument } = await pdfLib();
+  const { PDFDocument, pushGraphicsState, popGraphicsState, rectangle, clip, endPath } = await pdfLib();
   const doc = await PDFDocument.create();
   for (const [i, file] of files.entries()) {
     // pdf-lib embeds JPG and PNG only; anything else goes through a canvas to PNG.
@@ -76,16 +91,28 @@ async function imagesToPdf({ files, v, progress }) {
       file.type === 'image/jpeg'
         ? await doc.embedJpg(await file.arrayBuffer())
         : await doc.embedPng(await (await encode(drawn(await loadImage(file)), 'image/png')).arrayBuffer());
+    const margin = (v.mm ?? 7) * MM;
     if (v.size === 'fit') {
-      doc.addPage([embedded.width + v.margin * 2, embedded.height + v.margin * 2]).drawImage(embedded, { x: v.margin, y: v.margin });
+      doc.addPage([embedded.width + margin * 2, embedded.height + margin * 2]).drawImage(embedded, { x: margin, y: margin });
     } else {
-      let [pw, ph] = PAGE_SIZES[v.size];
-      if (embedded.width > embedded.height) [pw, ph] = [ph, pw];
-      const scale = Math.min((pw - v.margin * 2) / embedded.width, (ph - v.margin * 2) / embedded.height);
-      if (!(scale > 0)) throw new Error('El margen es demasiado grande para la página.');
-      const w = embedded.width * scale;
-      const ht = embedded.height * scale;
-      doc.addPage([pw, ph]).drawImage(embedded, { x: (pw - w) / 2, y: (ph - ht) / 2, width: w, height: ht });
+      let [pw, ph] = PAGE_SIZES[v.size] || PAGE_SIZES.a4;
+      const landscape = v.orientation === 'landscape' || (v.orientation !== 'portrait' && embedded.width > embedded.height);
+      if (landscape) [pw, ph] = [ph, pw];
+      const [aw, ah] = [pw - margin * 2, ph - margin * 2];
+      if (!(aw > 0 && ah > 0)) throw new Error('El margen es demasiado grande para la página.');
+      const page = doc.addPage([pw, ph]);
+      if (v.fill) {
+        // Fills the area and cuts what is left over, like a photo print without borders.
+        const scale = Math.max(aw / embedded.width, ah / embedded.height);
+        const [w, ht] = [embedded.width * scale, embedded.height * scale];
+        page.pushOperators(pushGraphicsState(), rectangle(margin, margin, aw, ah), clip(), endPath());
+        page.drawImage(embedded, { x: margin + (aw - w) / 2, y: margin + (ah - ht) / 2, width: w, height: ht });
+        page.pushOperators(popGraphicsState());
+      } else {
+        const scale = Math.min(aw / embedded.width, ah / embedded.height, v.upscale === false ? 1 : Infinity);
+        const [w, ht] = [embedded.width * scale, embedded.height * scale];
+        page.drawImage(embedded, { x: (pw - w) / 2, y: (ph - ht) / 2, width: w, height: ht });
+      }
     }
     progress((i + 1) / files.length);
   }
@@ -95,11 +122,14 @@ async function imagesToPdf({ files, v, progress }) {
 async function pdfToImages({ file, v, progress }) {
   const type = v.format;
   const results = [];
+  let wanted = null;
   await eachPage(file, async (page, n, total) => {
+    wanted ??= v.pages?.trim() ? new Set(parseRanges(v.pages, total).map((i) => i + 1)) : null;
+    if (wanted && !wanted.has(n)) return;
     const canvas = await renderPage(page, Number(v.scale));
     results.push({
-      blob: await encode(canvas, type, 0.92),
-      name: `${base(file.name)}-${String(n).padStart(String(total).length, '0')}.${type === 'image/png' ? 'png' : 'jpg'}`,
+      blob: await encode(canvas, type, (v.quality ?? 92) / 100),
+      name: `${base(file.name)}-${String(n).padStart(String(total).length, '0')}.${{ 'image/png': 'png', 'image/webp': 'webp' }[type] || 'jpg'}`,
     });
     progress(n / total);
   });
@@ -109,14 +139,23 @@ async function pdfToImages({ file, v, progress }) {
 async function numberPages({ file, v }) {
   const { StandardFonts, rgb } = await pdfLib();
   const doc = await open(file);
-  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const font = await doc.embedFont(v.bold ? StandardFonts.HelveticaBold : StandardFonts.Helvetica);
   const pages = doc.getPages();
+  // The first `skip` pages (a cover, an index) stay without a number; numbering starts after them.
+  const skip = Math.max(0, Math.min(pages.length, Math.round(v.skip) || 0));
+  const counted = pages.length - skip;
   pages.forEach((page, i) => {
-    const text = v.template.replaceAll('{n}', i + v.start).replaceAll('{total}', pages.length + v.start - 1);
+    if (i < skip) return;
+    const n = i - skip + v.start;
+    const text = v.template.replaceAll('{n}', n).replaceAll('{total}', counted + v.start - 1);
     const textWidth = font.widthOfTextAtSize(text, v.size);
-    const { width } = page.getSize();
-    const x = v.position === 'center' ? (width - textWidth) / 2 : v.position === 'right' ? width - textWidth - 36 : 36;
-    page.drawText(text, { x, y: 24, size: v.size, font, color: rgb(0.2, 0.2, 0.2) });
+    const { width, height } = page.getSize();
+    const margin = (v.mm ?? 10) * MM;
+    // "Outer": right on odd pages and left on even ones, as books are numbered.
+    const side = v.position === 'outer' ? (n % 2 ? 'right' : 'left') : v.position;
+    const x = side === 'center' ? (width - textWidth) / 2 : side === 'right' ? width - textWidth - margin : margin;
+    const y = v.vertical === 'top' ? height - margin - v.size * 0.7 : margin;
+    page.drawText(text, { x, y, size: v.size, font, color: hexToRgb(v.color || '#333333', rgb) });
   });
   return save(doc, `${base(file.name)}-numerado.pdf`);
 }
@@ -125,11 +164,25 @@ async function watermark({ file, v }) {
   if (!v.text.trim()) throw new Error('Escribe el texto de la marca de agua.');
   const { StandardFonts, degrees, rgb } = await pdfLib();
   const doc = await open(file);
-  const font = await doc.embedFont(StandardFonts.HelveticaBold);
+  const font = await doc.embedFont(v.bold === false ? StandardFonts.Helvetica : StandardFonts.HelveticaBold);
   const angle = (v.angle * Math.PI) / 180;
-  for (const page of doc.getPages()) {
+  const pages = doc.getPages();
+  const only = v.pages?.trim() ? new Set(parseRanges(v.pages, pages.length)) : null;
+  for (const [i, page] of pages.entries()) {
+    if (only && !only.has(i)) continue;
     const { width, height } = page.getSize();
     const textWidth = font.widthOfTextAtSize(v.text, v.size);
+    if (v.layout === 'tile') {
+      // Repeated over the whole page, so it cannot be cut out.
+      const stepX = textWidth + v.size * 2;
+      const stepY = v.size * 3;
+      for (let y = -height; y < height * 2; y += stepY) {
+        for (let x = -width; x < width * 2; x += stepX) {
+          page.drawText(v.text, { x, y, size: v.size, font, color: hexToRgb(v.color, rgb), opacity: v.opacity / 100, rotate: degrees(v.angle) });
+        }
+      }
+      continue;
+    }
     // Offset the origin so the rotated text is centered on the page.
     const x = width / 2 - (textWidth / 2) * Math.cos(angle) + (v.size / 3) * Math.sin(angle);
     const y = height / 2 - (textWidth / 2) * Math.sin(angle) - (v.size / 3) * Math.cos(angle);
@@ -138,15 +191,19 @@ async function watermark({ file, v }) {
   return save(doc, `${base(file.name)}-marca.pdf`);
 }
 
-async function extractText({ file, progress }) {
+async function extractText({ file, v = {}, progress }) {
   const parts = [];
   await eachPage(file, async (page, n, total) => {
     const content = await page.getTextContent();
-    parts.push(content.items.map((item) => (item.str ?? '') + (item.hasEOL ? '\n' : '')).join(''));
+    let text = content.items.map((item) => (item.str ?? '') + (item.hasEOL ? '\n' : '')).join('');
+    // Lines broken only to fit the page are joined back into paragraphs.
+    if (v.join) text = text.replace(/([^\n.:;!?])\n(?=[^\n])/g, '$1 ');
+    parts.push(v.marks ? `--- Página ${n} ---\n${text.trim()}` : text);
     progress(n / total);
   });
   const text = parts.join('\n\n').trim();
-  if (!text) throw new Error('El PDF no contiene texto seleccionable (puede ser un escaneo).');
+  if (!text.replace(/--- Página \d+ ---/g, '').trim()) throw new Error('El PDF no contiene texto seleccionable (puede ser un escaneo). Prueba con «Extraer texto de fotos (OCR)».');
+  if (v.download) return [{ blob: new Blob([text], { type: 'text/plain;charset=utf-8' }), name: `${base(file.name)}.txt` }, text];
   return text;
 }
 
@@ -176,24 +233,59 @@ async function compress({ file, v, progress }) {
 const pdf = (tool) => ({ cat: 'pdf', files: ONE, ...tool });
 
 export default [
-  pdf({ id: 'pdf-unir', name: 'Unir PDF', desc: 'Junta varios PDF en uno, en el orden que elijas.', files: MANY, action: 'Unir', run: merge }),
+  pdf({
+    id: 'pdf-unir',
+    name: 'Unir PDF',
+    desc: 'Junta varios PDF en uno, en el orden que elijas.',
+    files: MANY,
+    action: 'Unir',
+    fields: [
+      { key: 'name', label: 'Nombre del archivo', placeholder: 'unido' },
+      { key: 'blank', label: 'Página en blanco tras los documentos impares', type: 'checkbox', hint: 'Para imprimir a doble cara: cada documento empieza en una hoja nueva.' },
+    ],
+    note: 'Ordena los archivos con las flechas de la lista.',
+    run: merge,
+  }),
   pdf({
     id: 'pdf-dividir',
     name: 'Dividir PDF',
-    desc: 'Separa un PDF en varios archivos.',
+    desc: 'Separa un PDF por rangos, cada cierto número de páginas o en partes iguales.',
     action: 'Dividir',
-    fields: [pagesField('Rangos (un archivo por cada uno)', 'Vacío = un archivo por página. Antes de guardar ves cada PDF y puedes cambiarle el nombre.')],
+    fields: [
+      {
+        key: 'mode',
+        label: 'Cómo dividir',
+        type: 'select',
+        value: 'ranges',
+        options: [
+          ['ranges', 'Por rangos de páginas'],
+          ['every', 'Cada cierto número de páginas'],
+          ['parts', 'En partes iguales'],
+        ],
+      },
+      { ...pagesField('Rangos (un archivo por cada uno)', 'Vacío = un archivo por página.'), when: (v) => v.mode === 'ranges' },
+      { key: 'every', label: 'Páginas por archivo', type: 'number', min: 1, value: 2, when: (v) => v.mode === 'every' },
+      { key: 'parts', label: 'Número de partes', type: 'number', min: 2, value: 2, when: (v) => v.mode === 'parts' },
+    ],
+    note: 'Antes de guardar ves cada PDF y puedes cambiarle el nombre.',
     run: split,
   }),
   pdf({
     id: 'pdf-extraer',
     name: 'Extraer y ordenar páginas',
-    desc: 'Crea un PDF con las páginas que indiques, en ese orden.',
+    desc: 'Crea un PDF con las páginas que elijas, en ese orden.',
     action: 'Extraer',
-    fields: [pagesField('Páginas', 'El orden escrito es el orden final: 3, 1, 2 reordena.')],
+    fields: [pagesField('Páginas', 'Tócalas en la vista previa o escríbelas. El orden es el orden final: 3, 1, 2 reordena.')],
     run: extract,
   }),
-  pdf({ id: 'pdf-eliminar', name: 'Eliminar páginas', desc: 'Quita páginas de un PDF.', action: 'Eliminar', fields: [pagesField('Páginas a eliminar')], run: remove }),
+  pdf({
+    id: 'pdf-eliminar',
+    name: 'Eliminar páginas',
+    desc: 'Quita páginas de un PDF.',
+    action: 'Eliminar',
+    fields: [pagesField('Páginas a eliminar', 'Tócalas en la vista previa o escríbelas.')],
+    run: remove,
+  }),
   pdf({
     id: 'pdf-rotar',
     name: 'Rotar PDF',
@@ -211,14 +303,14 @@ export default [
           ['270', '90° a la izquierda'],
         ],
       },
-      pagesField('Páginas', 'Vacío = todas.'),
+      pagesField('Páginas', 'Vacío = todas. Tócalas en la vista previa o escríbelas.'),
     ],
     run: rotate,
   }),
   pdf({
     id: 'pdf-desde-imagenes',
     name: 'Imágenes a PDF',
-    desc: 'Convierte JPG, PNG o WebP en un PDF.',
+    desc: 'Convierte JPG, PNG o WebP en un PDF, una imagen por página.',
     files: { accept: 'image/*', multiple: true },
     action: 'Crear PDF',
     fields: [
@@ -230,17 +322,35 @@ export default [
         options: [
           ['a4', 'A4'],
           ['letter', 'Carta'],
-          ['fit', 'Ajustada a la imagen'],
+          ['legal', 'Oficio (Legal)'],
+          ['a5', 'A5'],
+          ['a3', 'A3'],
+          ['fit', 'Del tamaño de cada imagen'],
         ],
       },
-      { key: 'margin', label: 'Margen (pt)', type: 'number', min: 0, value: 20 },
+      {
+        key: 'orientation',
+        label: 'Orientación',
+        type: 'select',
+        value: 'auto',
+        options: [
+          ['auto', 'Según cada imagen'],
+          ['portrait', 'Vertical'],
+          ['landscape', 'Horizontal'],
+        ],
+        when: (v) => v.size !== 'fit',
+      },
+      { key: 'mm', label: 'Margen (mm)', type: 'number', min: 0, max: 50, value: 7 },
+      { key: 'fill', label: 'Llenar la página (recorta los bordes de la imagen)', type: 'checkbox', when: (v) => v.size !== 'fit' },
+      { key: 'upscale', label: 'Agrandar las imágenes pequeñas hasta el margen', type: 'checkbox', value: true, when: (v) => v.size !== 'fit' && !v.fill },
     ],
+    note: 'Ordena las imágenes con las flechas de la lista.',
     run: imagesToPdf,
   }),
   pdf({
     id: 'pdf-a-imagenes',
     name: 'PDF a imágenes',
-    desc: 'Exporta cada página como PNG o JPG.',
+    desc: 'Exporta las páginas como PNG, JPG o WebP.',
     action: 'Convertir',
     fields: [
       {
@@ -249,21 +359,25 @@ export default [
         type: 'select',
         value: 'image/png',
         options: [
-          ['image/png', 'PNG'],
+          ['image/png', 'PNG (nítido, pesa más)'],
           ['image/jpeg', 'JPG'],
+          ['image/webp', 'WebP (pesa menos)'],
         ],
       },
+      { key: 'quality', label: 'Calidad (%)', type: 'range', min: 30, max: 100, value: 90, when: (v) => v.format !== 'image/png' },
       {
         key: 'scale',
         label: 'Resolución',
         type: 'select',
         value: '2',
         options: [
-          ['1', 'Normal (72 ppp)'],
+          ['1', 'Pantalla (72 ppp)'],
           ['2', 'Alta (144 ppp)'],
           ['3', 'Muy alta (216 ppp)'],
+          ['4.1667', 'Imprenta (300 ppp)'],
         ],
       },
+      pagesField('Páginas', 'Vacío = todas. Tócalas en la vista previa o escríbelas.'),
     ],
     run: pdfToImages,
   }),
@@ -314,39 +428,77 @@ export default [
   pdf({
     id: 'pdf-numerar',
     name: 'Numerar páginas',
-    desc: 'Añade el número de página al pie.',
+    desc: 'Añade el número de página arriba o abajo, con el formato que quieras.',
     action: 'Numerar',
     fields: [
-      { key: 'template', label: 'Texto', value: '{n} / {total}', hint: '{n} = página, {total} = última.' },
+      { key: 'template', label: 'Texto', value: '{n} / {total}', hint: '{n} = página, {total} = última. Por ejemplo: Página {n} de {total}.' },
+      {
+        key: 'vertical',
+        label: 'Arriba o abajo',
+        type: 'select',
+        value: 'bottom',
+        options: [
+          ['bottom', 'Abajo'],
+          ['top', 'Arriba'],
+        ],
+      },
       {
         key: 'position',
-        label: 'Posición',
+        label: 'Lado',
         type: 'select',
         value: 'center',
         options: [
           ['left', 'Izquierda'],
           ['center', 'Centro'],
           ['right', 'Derecha'],
+          ['outer', 'Exterior (como un libro)'],
         ],
       },
-      { key: 'start', label: 'Empezar en', type: 'number', value: 1 },
-      { key: 'size', label: 'Tamaño de letra', type: 'number', min: 4, value: 10 },
+      { key: 'start', label: 'Primer número', type: 'number', value: 1 },
+      { key: 'skip', label: 'Páginas sin número al inicio', type: 'number', min: 0, value: 0, hint: 'Por ejemplo 1 para no numerar la portada.' },
+      { key: 'size', label: 'Tamaño de letra (pt)', type: 'number', min: 4, value: 10 },
+      { key: 'mm', label: 'Distancia al borde (mm)', type: 'number', min: 2, max: 40, value: 10 },
+      { key: 'color', label: 'Color', type: 'color', value: '#333333' },
+      { key: 'bold', label: 'Negrita', type: 'checkbox' },
     ],
     run: numberPages,
   }),
   pdf({
     id: 'pdf-marca-agua',
     name: 'Marca de agua en PDF',
-    desc: 'Estampa un texto en todas las páginas.',
+    desc: 'Estampa un texto en el centro o repetido por toda la página.',
     action: 'Añadir marca',
     fields: [
       { key: 'text', label: 'Texto', value: 'CONFIDENCIAL' },
-      { key: 'size', label: 'Tamaño de letra', type: 'number', min: 4, value: 60 },
+      {
+        key: 'layout',
+        label: 'Disposición',
+        type: 'select',
+        value: 'center',
+        options: [
+          ['center', 'Una vez, en el centro'],
+          ['tile', 'Repetida por toda la página'],
+        ],
+      },
+      { key: 'size', label: 'Tamaño de letra (pt)', type: 'number', min: 4, value: 60 },
       { key: 'angle', label: 'Ángulo (°)', type: 'number', value: 45 },
       { key: 'opacity', label: 'Opacidad (%)', type: 'range', min: 5, max: 100, value: 25 },
       { key: 'color', label: 'Color', type: 'color', value: '#ff0000' },
+      { key: 'bold', label: 'Negrita', type: 'checkbox', value: true },
+      pagesField('Páginas', 'Vacío = todas.'),
     ],
     run: watermark,
   }),
-  pdf({ id: 'pdf-texto', name: 'Extraer texto de PDF', desc: 'Obtén el texto de un PDF para copiarlo.', action: 'Extraer texto', run: extractText }),
+  pdf({
+    id: 'pdf-texto',
+    name: 'Extraer texto de PDF',
+    desc: 'Obtén el texto de un PDF para copiarlo o guardarlo.',
+    action: 'Extraer texto',
+    fields: [
+      { key: 'join', label: 'Unir las líneas de cada párrafo', type: 'checkbox', value: true },
+      { key: 'marks', label: 'Marcar dónde empieza cada página', type: 'checkbox' },
+      { key: 'download', label: 'Guardarlo también como .txt', type: 'checkbox' },
+    ],
+    run: extractText,
+  }),
 ];

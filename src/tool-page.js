@@ -89,11 +89,36 @@ function pdfViewer() {
   return viewer;
 }
 
+/** Page numbers written as "1-3, 7, 5" (that order), as a list: [1, 2, 3, 7, 5]. */
+function pageList(text) {
+  const list = [];
+  for (const part of String(text).split(',')) {
+    const m = part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+    if (!m) continue;
+    const [a, b] = [Number(m[1]), Number(m[2] ?? m[1])];
+    for (let n = a; a <= b ? n <= b : n >= b; n += a <= b ? 1 : -1) if (!list.includes(n)) list.push(n);
+  }
+  return list;
+}
+
+/** The list back as text, joining runs of consecutive pages: [1, 2, 3, 7, 5] → "1-3, 7, 5". */
+function pageText(list) {
+  const parts = [];
+  for (let i = 0; i < list.length; i++) {
+    let j = i;
+    while (j + 1 < list.length && list[j + 1] === list[j] + 1) j++;
+    parts.push(j > i ? `${list[i]}-${list[j]}` : String(list[i]));
+    i = j;
+  }
+  return parts.join(', ');
+}
+
 /**
  * A PDF as it will come out: a row of its pages, small so it takes little room on a phone. A tap opens
- * a page full screen to read it. Drawn when it scrolls into view.
+ * a page full screen to read it. Drawn when it scrolls into view. With `pick` (a tool's pages field),
+ * a tap marks or unmarks the page in that field instead, in the order tapped; the magnifier opens it.
  */
-function pdfPreview(blob) {
+function pdfPreview(blob, pick) {
   const dpr = window.devicePixelRatio || 1;
   const info = h('p', { class: 'muted' }, 'Cargando vista previa…');
   const strip = h('div', { class: 'pdf-strip' });
@@ -108,17 +133,50 @@ function pdfPreview(blob) {
           Array.from({ length: Math.min(count, PDF_PAGES) }, (_, i) => ({ n: i + 1, width: PDF_THUMB * dpr })),
         );
         const count = `${total} ${total === 1 ? 'página' : 'páginas'}`;
-        info.textContent = `${count} · toca una para verla en grande${total > PDF_PAGES ? ` (se muestran las primeras ${PDF_PAGES})` : ''}`;
-        strip.replaceChildren(
-          ...canvases.map((canvas, i) =>
-            h(
-              'button',
-              { type: 'button', class: 'pdf-page', title: `Ver la página ${i + 1}`, onclick: () => pdfViewer().open(blob, total, i + 1) },
-              canvas,
-              h('span', {}, String(i + 1)),
-            ),
-          ),
-        );
+        const more = total > PDF_PAGES ? ` (se muestran las primeras ${PDF_PAGES})` : '';
+        info.textContent = pick ? `${count} · toca las páginas para elegirlas${more}` : `${count} · toca una para verla en grande${more}`;
+        const buttons = canvases.map((canvas, i) => {
+          const n = i + 1;
+          const open = () => pdfViewer().open(blob, total, n);
+          const badge = h('b', { class: 'pdf-pick' });
+          const button = h(
+            'button',
+            {
+              type: 'button',
+              class: 'pdf-page',
+              title: pick ? `Elegir la página ${n}` : `Ver la página ${n}`,
+              onclick: pick
+                ? () => {
+                    const list = pageList(pick.value);
+                    const at = list.indexOf(n);
+                    if (at >= 0) list.splice(at, 1);
+                    else list.push(n);
+                    pick.value = pageText(list);
+                    pick.dispatchEvent(new Event('input', { bubbles: true }));
+                  }
+                : open,
+            },
+            canvas,
+            h('span', {}, String(n)),
+            badge,
+          );
+          const zoom = pick && h('button', { type: 'button', class: 'pdf-zoom', title: `Ver la página ${n} en grande`, 'aria-label': `Ver la página ${n} en grande`, onclick: open }, '⤢');
+          return { n, badge, el: pick ? h('div', { class: 'pdf-cell' }, button, zoom) : button, button };
+        });
+        // The field and the pages show the same choice: typing marks pages, tapping writes the field.
+        const mark = () => {
+          const list = pageList(pick.value);
+          for (const { n, badge, button } of buttons) {
+            const at = list.indexOf(n);
+            button.classList.toggle('picked', at >= 0);
+            badge.textContent = at >= 0 ? String(at + 1) : '';
+          }
+        };
+        strip.replaceChildren(...buttons.map((b) => b.el));
+        if (pick) {
+          mark();
+          pick.addEventListener('input', () => el.isConnected && mark());
+        }
       } catch {
         info.textContent = 'No se pudo mostrar la vista previa.';
       }
@@ -216,7 +274,7 @@ export function fileZone(spec, onChange) {
     clearPreview();
     if (spec.preview !== false && files.length === 1) {
       previewUrl = URL.createObjectURL(files[0]);
-      const el = isPdf(files[0]) ? pdfPreview(files[0]) : mediaEl(files[0].type, previewUrl);
+      const el = isPdf(files[0]) ? pdfPreview(files[0], spec.pick) : mediaEl(files[0].type, previewUrl);
       if (el) preview.append(el);
       else clearPreview();
       // Tools that pick a moment or a part of a video or audio get a timeline under the player.
@@ -435,7 +493,7 @@ export function resultView(onRename) {
 let collecting = null;
 
 export function fieldEl(field, values, onInput) {
-  const { key, label, type = 'text', value, options, hint, when, ...attrs } = field;
+  const { key, label, type = 'text', value, options, hint, when, pick, ...attrs } = field;
   const numeric = type === 'number' || type === 'range';
   const read = (input) => (type === 'checkbox' ? input.checked : numeric ? Number(input.value) : input.value);
 
@@ -638,7 +696,9 @@ function buildTool(tool, root, store, saved) {
     tool.timeline && ((media) => timeline(media, Object.fromEntries(Object.entries(tool.timeline).map(([role, key]) => [role, inputOf(key)]))));
   // `tool.preview`: the result drawn as options change (lib/live-preview.js), next to the original.
   const live = tool.preview && livePreview(tool.run, tool.preview);
-  const zone = tool.files && fileZone({ ...tool.files, timeline: timelineFor, ...(live && { preview: false }) }, onInput);
+  // A "pages" field marked `pick`: the PDF's thumbnails choose its pages.
+  const pick = (tool.fields || []).find((f) => f.pick) && inputOf((tool.fields || []).find((f) => f.pick).key);
+  const zone = tool.files && fileZone({ ...tool.files, timeline: timelineFor, pick, ...(live && { preview: false }) }, onInput);
   const textIn =
     tool.text &&
     h('textarea', {
