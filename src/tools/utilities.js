@@ -57,16 +57,26 @@ function renderDiff(root) {
 
 /* Markdown */
 
-async function markdown({ text }) {
+const MD_FONTS = {
+  sans: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+  serif: 'Georgia, "Times New Roman", serif',
+  mono: 'ui-monospace, "Cascadia Code", Menlo, monospace',
+};
+
+async function markdown({ text, v = {} }) {
   const { marked } = await import('marked');
+  const title = (v.title || '').trim() || text.match(/^#\s+(.+)$/m)?.[1]?.trim() || 'Documento';
+  const safeTitle = title.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]);
   const page = `<!doctype html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Documento</title>
+<title>${safeTitle}</title>
 <style>
-body { max-width: 760px; margin: 2rem auto; padding: 0 1rem; font: 16px/1.6 system-ui, sans-serif; color: #1a1a1a; }
+body { max-width: ${Number(v.width) || 760}px; margin: 2rem auto; padding: 0 1rem; font: ${Number(v.size) || 16}px/1.6 ${MD_FONTS[v.font] || MD_FONTS.sans}; color: #1a1a1a; }
+h1, h2, h3 { line-height: 1.25; }
+@media print { body { max-width: none; margin: 0; } a { color: inherit; } }
 pre, code { background: #f2f3f5; border-radius: 4px; }
 code { padding: 0.1em 0.3em; }
 pre { padding: 1em; overflow: auto; }
@@ -84,7 +94,8 @@ ${marked.parse(text)}
   // No allow-scripts: whatever the Markdown contains, nothing in the preview can run.
   const frame = h('iframe', { class: 'doc', sandbox: 'allow-same-origin allow-modals', srcdoc: page, title: 'Vista previa' });
   const print = h('button', { type: 'button', class: 'btn', onclick: () => frame.contentWindow.print() }, 'Imprimir o guardar como PDF');
-  return [h('div', { class: 'result' }, frame, h('div', { class: 'result-row' }, print)), { blob: new Blob([page], { type: 'text/html' }), name: 'documento.html' }];
+  const name = title.replace(/[\\/:*?"<>|]+/g, ' ').trim().slice(0, 60) || 'documento';
+  return [h('div', { class: 'result' }, frame, h('div', { class: 'result-row' }, print)), { blob: new Blob([page], { type: 'text/html' }), name: `${name}.html` }];
 }
 
 /* CSV and JSON */
@@ -155,18 +166,42 @@ function csvJson({ text, v }) {
 
 /* CSS */
 
-function minifyCss({ text }) {
+/** The minified rules laid out again, one declaration per line, with `indent` per level. */
+function beautify(min, indent) {
+  let depth = 0;
+  let out = '';
+  const pad = () => indent.repeat(depth);
+  for (const c of min) {
+    if (c === '{') {
+      depth++;
+      out = `${out.trimEnd()} {\n${pad()}`;
+    } else if (c === ';') out += `;\n${pad()}`;
+    else if (c === '}') {
+      depth = Math.max(0, depth - 1);
+      const body = out.trimEnd();
+      // The last declaration gets its ";" back; an empty rule or a nested block's "}" does not.
+      out = `${body}${/[{};]$/.test(body) ? '' : ';'}\n${pad()}}\n${depth ? pad() : '\n'}`;
+    } else if (c === ',' && depth === 0) out += ', ';
+    else if (c === ':' && depth > 0) out += ': ';
+    else out += c;
+  }
+  return out.replace(/;;/g, ';').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function minifyCss({ text, v = {} }) {
   // Strings and url() are set aside so the whitespace rules cannot touch them.
   const kept = [];
-  const out = text
+  const min = text
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|url\([^)]*\)/g, (m) => `\u0000${kept.push(m) - 1}\u0000`)
     .replace(/\s+/g, ' ')
     .replace(/ ?([{};,]) ?/g, '$1')
     .replace(/: /g, ':')
     .replace(/;}/g, '}')
-    .trim()
-    .replace(/\u0000(\d+)\u0000/g, (_, i) => kept[i]);
+    .trim();
+  const restore = (css) => css.replace(/\u0000(\d+)\u0000/g, (_, i) => kept[i]);
+  if (v.mode === 'pretty') return restore(beautify(min, v.indent === 'tab' ? '\t' : ' '.repeat(Number(v.indent) || 2)));
+  const out = restore(min);
   const saved = text.length ? Math.round((1 - out.length / text.length) * 100) : 0;
   return [out, h('p', { class: 'muted' }, `${text.length} → ${out.length} caracteres (${saved}% menos).`)];
 }
@@ -516,6 +551,22 @@ export default [
     cat: 'texto',
     action: 'Convertir',
     text: { placeholder: '# Título\n\nEscribe aquí en **Markdown**…' },
+    fields: [
+      { key: 'title', label: 'Título del documento', placeholder: 'Vacío = el primer # del texto' },
+      {
+        key: 'font',
+        label: 'Letra',
+        type: 'select',
+        value: 'sans',
+        options: [
+          ['sans', 'Sin remates (moderna)'],
+          ['serif', 'Con remates (documento, libro)'],
+          ['mono', 'Monoespaciada (técnica)'],
+        ],
+      },
+      { key: 'size', label: 'Tamaño de letra (px)', type: 'number', min: 10, max: 28, value: 16 },
+      { key: 'width', label: 'Ancho máximo en pantalla (px)', type: 'number', min: 400, max: 1600, step: 20, value: 760 },
+    ],
     run: markdown,
   },
   {
@@ -551,7 +602,39 @@ export default [
     ],
     run: csvJson,
   },
-  { id: 'texto-css', name: 'Minificar CSS', desc: 'Quita comentarios y espacios de una hoja de estilos.', cat: 'texto', live: true, text: { placeholder: 'a {\n  color: red;\n}' }, run: minifyCss },
+  {
+    id: 'texto-css',
+    name: 'Minificar CSS',
+    desc: 'Quita comentarios y espacios de una hoja de estilos, o la ordena para leerla.',
+    cat: 'texto',
+    live: true,
+    text: { placeholder: 'a {\n  color: red;\n}' },
+    fields: [
+      {
+        key: 'mode',
+        label: 'Qué hacer',
+        type: 'select',
+        value: 'min',
+        options: [
+          ['min', 'Minificar (para publicar)'],
+          ['pretty', 'Embellecer (para leer y editar)'],
+        ],
+      },
+      {
+        key: 'indent',
+        label: 'Sangría',
+        type: 'select',
+        value: '2',
+        options: [
+          ['2', '2 espacios'],
+          ['4', '4 espacios'],
+          ['tab', 'Tabulador'],
+        ],
+        when: (v) => v.mode === 'pretty',
+      },
+    ],
+    run: minifyCss,
+  },
   {
     id: 'texto-regex',
     name: 'Probar expresión regular',

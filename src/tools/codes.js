@@ -119,26 +119,34 @@ function ean13(text, upc) {
 const MODULE = 3;
 const QUIET = 10;
 const BAR_HEIGHT = 120;
-const TEXT_HEIGHT = 30;
 
-function barcodeSvg({ bits, label }, color) {
-  const width = (bits.length + 2 * QUIET) * MODULE;
-  const height = BAR_HEIGHT + TEXT_HEIGHT;
+/**
+ * The bars as SVG. `v`: color, background (or transparent), module (width of the thinnest bar in px),
+ * height of the bars in px and whether the number goes under them.
+ */
+function barcodeSvg({ bits, label }, v) {
+  const module = Number(v.module) || MODULE;
+  const barHeight = Number(v.height) || BAR_HEIGHT;
+  const textHeight = v.label === false ? 0 : Math.round(module * 10);
+  const width = (bits.length + 2 * QUIET) * module;
+  const height = barHeight + textHeight;
   let path = '';
   for (let i = 0; i < bits.length; i++) {
     if (!bits[i] || bits[i - 1]) continue;
     let run = 1;
     while (bits[i + run]) run++;
-    path += `M${(QUIET + i) * MODULE} 0h${run * MODULE}v${BAR_HEIGHT}h-${run * MODULE}z`;
+    path += `M${(QUIET + i) * module} 0h${run * module}v${barHeight}h-${run * module}z`;
   }
   const text = label.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' })[c]);
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="100%" height="100%" fill="#fff"/><path fill="${color}" d="${path}"/><text x="${width / 2}" y="${height - 8}" font-family="monospace" font-size="22" text-anchor="middle" fill="${color}">${text}</text></svg>`;
+  const back = v.transparent ? '' : `<rect width="100%" height="100%" fill="${v.background || '#fff'}"/>`;
+  const caption = textHeight ? `<text x="${width / 2}" y="${height - module * 2.5}" font-family="monospace" font-size="${module * 7.3}" text-anchor="middle" fill="${v.color}">${text}</text>` : '';
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${back}<path fill="${v.color}" d="${path}"/>${caption}</svg>`;
 }
 
 async function barcode({ text, v }) {
   const value = text.trim();
   const symbol = v.type === 'code128' ? code128(value) : ean13(value, v.type === 'upc');
-  const svg = barcodeSvg(symbol, v.color);
+  const svg = barcodeSvg(symbol, v);
   const svgBlob = new Blob([svg], { type: 'image/svg+xml' });
   const img = await loadImage(new File([svgBlob], 'codigo.svg', { type: 'image/svg+xml' }));
   const canvas = makeCanvas(img.naturalWidth, img.naturalHeight);
@@ -406,6 +414,11 @@ export default [
         ],
       },
       { key: 'color', label: 'Color', type: 'color', value: '#000000' },
+      { key: 'module', label: 'Grosor de las barras (px)', type: 'number', min: 1, max: 10, value: 3, hint: 'Más grueso = más ancho y más fácil de leer.' },
+      { key: 'height', label: 'Alto de las barras (px)', type: 'number', min: 20, max: 600, value: 120 },
+      { key: 'label', label: 'Mostrar el número debajo', type: 'checkbox', value: true },
+      { key: 'transparent', label: 'Fondo transparente', type: 'checkbox', value: false },
+      { key: 'background', label: 'Color de fondo', type: 'color', value: '#ffffff', when: (v) => !v.transparent },
     ],
     run: barcode,
   },

@@ -1,3 +1,4 @@
+import { drawn, loadImage } from '../lib/image.js';
 import { eachPage, renderPage } from '../lib/pdf.js';
 import { base } from '../ui.js';
 
@@ -24,7 +25,12 @@ async function ocr({ files, v, progress }) {
     logger: (m) => m.status === 'recognizing text' && progress((done + m.progress) / steps),
   });
   try {
-    const read = async (image) => (await worker.recognize(image)).data.text.trim();
+    const read = async (image) => {
+      let text = (await worker.recognize(v.enhance ? await enhanced(image) : image)).data.text.trim();
+      // Lines broken only by the width of the page are joined back into paragraphs.
+      if (v.join) text = text.replace(/([^\n.:;!?])\n(?=[^\n])/g, '$1 ');
+      return text;
+    };
     const results = [];
     for (const file of files) {
       let text;
@@ -52,6 +58,17 @@ async function ocr({ files, v, progress }) {
   }
 }
 
+/**
+ * The picture as Tesseract reads it best: grey, with more contrast, and small pictures (phone
+ * screenshots of a line or two) enlarged so the letters have enough pixels.
+ */
+async function enhanced(image) {
+  const img = image instanceof HTMLCanvasElement ? image : await loadImage(image);
+  const [w, ht] = image instanceof HTMLCanvasElement ? [image.width, image.height] : [img.naturalWidth, img.naturalHeight];
+  const scale = Math.max(w, ht) < 1500 ? 2 : 1;
+  return drawn(img, w * scale, ht * scale, 'grayscale(1) contrast(1.5)');
+}
+
 export default [
   {
     id: 'ocr',
@@ -74,8 +91,17 @@ export default [
           ['fra', 'Francés'],
           ['deu', 'Alemán'],
           ['ita', 'Italiano'],
+          ['cat', 'Catalán'],
+          ['nld', 'Neerlandés'],
+          ['rus', 'Ruso'],
+          ['ara', 'Árabe'],
+          ['chi_sim', 'Chino simplificado'],
+          ['jpn', 'Japonés'],
+          ['kor', 'Coreano'],
         ],
       },
+      { key: 'enhance', label: 'Mejorar la imagen antes de leerla', type: 'checkbox', value: true, hint: 'Gris, más contraste y agrandada si es pequeña: lee mejor fotos oscuras y capturas.' },
+      { key: 'join', label: 'Unir las líneas de cada párrafo', type: 'checkbox', value: false },
     ],
     note: 'Necesita conexión a internet: la primera vez descarga el motor y el idioma (unos 5 MB). Funciona mejor con fotos nítidas y bien iluminadas.',
     run: ocr,

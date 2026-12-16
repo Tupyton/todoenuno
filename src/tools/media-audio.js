@@ -110,12 +110,35 @@ export default [
       },
       { key: 'width', label: 'Ancho (px)', type: 'number', min: 200, max: 4000, value: 1920 },
       { key: 'height', label: 'Alto (px)', type: 'number', min: 100, max: 2000, value: 480 },
-      { key: 'color', label: 'Color de la onda', type: 'color', value: '#c24127' },
+      { key: 'color', label: 'Color de la onda', type: 'color', value: '#c24127', when: (v) => v.kind === 'wave' },
+      { key: 'split', label: 'Un dibujo por canal (izquierdo y derecho)', type: 'checkbox', value: false, when: (v) => v.kind === 'wave' },
+      {
+        key: 'palette',
+        label: 'Colores',
+        type: 'select',
+        value: 'intensity',
+        options: [
+          ['intensity', 'Azul a amarillo'],
+          ['fire', 'Fuego'],
+          ['viridis', 'Viridis'],
+          ['magma', 'Magma'],
+          ['rainbow', 'Arcoíris'],
+          ['channel', 'Por canal'],
+        ],
+        when: (v) => v.kind === 'spectrum',
+      },
+      { key: 'transparent', label: 'Fondo transparente', type: 'checkbox', value: true, when: (v) => v.kind === 'wave' },
+      { key: 'background', label: 'Color de fondo', type: 'color', value: '#ffffff', when: (v) => v.kind === 'wave' && !v.transparent },
     ],
     build(v) {
       const size = `${Math.round(v.width)}x${Math.round(v.height)}`;
-      const filter = v.kind === 'wave' ? `showwavespic=s=${size}:colors=${v.color.replace('#', '0x')}` : `showspectrumpic=s=${size}:legend=0`;
-      return { args: ['-filter_complex', `[0:a]${filter}`, '-frames:v', '1'], outExt: 'png' };
+      if (v.kind !== 'wave') {
+        return { args: ['-filter_complex', `[0:a]showspectrumpic=s=${size}:legend=0:color=${v.palette || 'intensity'}`, '-frames:v', '1'], outExt: 'png' };
+      }
+      const wave = `showwavespic=s=${size}:colors=${v.color.replace('#', '0x')}${v.split ? ':split_channels=1' : ''}`;
+      // The wave is drawn on transparency; a background is a colour layer under it.
+      const filter = v.transparent === false ? `color=c=${(v.background || '#ffffff').replace('#', '0x')}:s=${size}[bg];[0:a]${wave}[w];[bg][w]overlay=format=auto` : `[0:a]${wave}`;
+      return { args: ['-filter_complex', filter, '-frames:v', '1'], outExt: 'png' };
     },
   }),
   {
