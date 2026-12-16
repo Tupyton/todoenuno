@@ -1,7 +1,7 @@
 import { execFFmpeg } from '../lib/ffmpeg.js';
 import { encode, makeCanvas } from '../lib/image.js';
 import { base, ext, h } from '../ui.js';
-import { FFMPEG_NOTE, audioCodec, audioFormat, bitrate, ffmpegTool, time, x264 } from './media.js';
+import { FFMPEG_NOTE, audioCodec, audioFormat, bitrate, ffmpegTool, resizeFilter, time, x264 } from './media.js';
 
 const H264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p'];
 // The concat filter needs every audio stream in the same format.
@@ -15,8 +15,8 @@ function joinVideos({ files, v, progress }) {
   const [w, ht] = v.size.split('x');
   const inputs = named(files);
   // Every clip is fitted into the same frame, with black bars when its shape differs.
-  const fit = `scale=${w}:${ht}:force_original_aspect_ratio=decrease,pad=${w}:${ht}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30`;
-  const chains = files.flatMap((_, i) => [`[${i}:v]${fit}[v${i}]`, ...(v.audio ? [`[${i}:a]${SAME_AUDIO}[a${i}]`] : [])]);
+  const fit = (i) => `${resizeFilter(`${w}x${ht}`, v.mode || 'fit', 'black', `x${i}`)},fps=30`;
+  const chains = files.flatMap((_, i) => [`[${i}:v]${fit(i)}[v${i}]`, ...(v.audio ? [`[${i}:a]${SAME_AUDIO}[a${i}]`] : [])]);
   const pads = files.map((_, i) => `[v${i}]${v.audio ? `[a${i}]` : ''}`).join('');
   const filter = `${chains.join(';')};${pads}concat=n=${files.length}:v=1:a=${v.audio ? 1 : 0}[v]${v.audio ? '[a]' : ''}`;
   return execFFmpeg({
@@ -283,6 +283,17 @@ export default [
           ['1080x1080', 'Cuadrado 1080'],
         ],
       },
+      {
+        key: 'mode',
+        label: 'Videos de otra forma',
+        type: 'select',
+        value: 'fit',
+        options: [
+          ['fit', 'Encajarlos con bandas negras'],
+          ['blur', 'Encajarlos sobre un fondo desenfocado'],
+          ['fill', 'Llenar recortando los bordes'],
+        ],
+      },
       { key: 'audio', label: 'Conservar el audio', type: 'checkbox', value: true, hint: 'Desmárcalo si algún video no tiene sonido.' },
     ],
     note: FFMPEG_NOTE,
@@ -449,9 +460,48 @@ export default [
           ['16/9', 'Horizontal 16:9'],
         ],
       },
+      {
+        key: 'mode',
+        label: 'Cómo',
+        type: 'select',
+        value: 'crop',
+        options: [
+          ['crop', 'Recortar lo que sobra'],
+          ['blur', 'Todo el video, con fondo desenfocado'],
+        ],
+      },
+      {
+        key: 'anchor',
+        label: 'Qué parte conservar',
+        type: 'select',
+        value: 'center',
+        options: [
+          ['center', 'El centro'],
+          ['top', 'Arriba'],
+          ['bottom', 'Abajo'],
+          ['left', 'La izquierda'],
+          ['right', 'La derecha'],
+        ],
+        when: (v) => v.mode !== 'blur',
+      },
     ],
-    // Largest centred area with that shape.
-    build: (v) => ({ args: [...x264(23, `crop='min(iw,ih*${v.ratio})':'min(ih,iw/(${v.ratio}))'`), '-c:a', 'aac', '-movflags', '+faststart'], outExt: 'mp4' }),
+    build(v) {
+      if (v.mode === 'blur') {
+        // The whole video, over a blurred copy that fills the new shape.
+        const size = { '9/16': '1080x1920', '4/5': '1080x1350', '1/1': '1080x1080', '16/9': '1920x1080' }[v.ratio];
+        return { args: [...x264(23, resizeFilter(size, 'blur')), '-c:a', 'aac', '-movflags', '+faststart'], outExt: 'mp4' };
+      }
+      // Largest area with that shape, placed where chosen.
+      const [w, ht] = [`min(iw,ih*${v.ratio})`, `min(ih,iw/(${v.ratio}))`];
+      const [x, y] = {
+        center: ['(iw-ow)/2', '(ih-oh)/2'],
+        top: ['(iw-ow)/2', '0'],
+        bottom: ['(iw-ow)/2', 'ih-oh'],
+        left: ['0', '(ih-oh)/2'],
+        right: ['iw-ow', '(ih-oh)/2'],
+      }[v.anchor || 'center'];
+      return { args: [...x264(23, `crop='${w}':'${ht}':'${x}':'${y}'`), '-c:a', 'aac', '-movflags', '+faststart'], outExt: 'mp4' };
+    },
   }),
   {
     id: 'audio-unir',

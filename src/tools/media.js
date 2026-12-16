@@ -157,11 +157,20 @@ const SIZES = [
   ['1080x1080', 'Cuadrado (1080×1080)'],
 ];
 
-function resizeFilter(size, mode) {
-  const [w, ht] = size.split('x');
+/**
+ * Into a w×h frame: stretched, filling it and cutting the edges, fitted with bars of `color`, or fitted
+ * over a blurred, enlarged copy of itself (the usual way to put a horizontal video in a vertical post).
+ */
+function resizeFilter(size, mode, color = 'black', tag = '') {
+  const [w, ht] = size.split('x').map((n) => Math.round(Number(n) / 2) * 2);
   if (mode === 'stretch') return `scale=${w}:${ht},setsar=1`;
   if (mode === 'fill') return `scale=${w}:${ht}:force_original_aspect_ratio=increase,crop=${w}:${ht},setsar=1`;
-  return `scale=${w}:${ht}:force_original_aspect_ratio=decrease,pad=${w}:${ht}:(ow-iw)/2:(oh-ih)/2,setsar=1`;
+  if (mode === 'blur') {
+    // `tag` keeps the inner labels apart when several videos go through one filter graph.
+    const [a, b, bg, fg] = ['a', 'b', 'bg', 'fg'].map((n) => `${n}${tag}`);
+    return `split[${a}][${b}];[${a}]scale=${w}:${ht}:force_original_aspect_ratio=increase,crop=${w}:${ht},boxblur=20:2[${bg}];[${b}]scale=${w}:${ht}:force_original_aspect_ratio=decrease[${fg}];[${bg}][${fg}]overlay=(W-w)/2:(H-h)/2,setsar=1`;
+  }
+  return `scale=${w}:${ht}:force_original_aspect_ratio=decrease,pad=${w}:${ht}:(ow-iw)/2:(oh-ih)/2:color=${color.replace('#', '0x')},setsar=1`;
 }
 
 function semitones(v) {
@@ -579,10 +588,14 @@ export default [
     desc: 'Sube o baja el volumen de un video sin tocar la imagen.',
     cat: 'video',
     action: 'Aplicar',
-    fields: [{ key: 'volume', label: 'Volumen (%)', type: 'range', min: 0, max: 400, step: 5, value: 150 }],
+    fields: [
+      { key: 'volume', label: 'Volumen (%)', type: 'range', min: 0, max: 400, step: 5, value: 150 },
+      { key: 'even', label: 'Igualar el volumen (las partes bajas suben, las altas no saturan)', type: 'checkbox', value: false },
+    ],
     build(v, file) {
       const { codec, outExt } = audioOnly(file);
-      return { args: ['-map', '0:v', '-map', '0:a', '-filter:a', `volume=${v.volume / 100}`, ...codec], outExt };
+      const filter = [v.even && 'dynaudnorm=f=250:g=15', `volume=${v.volume / 100}`, 'alimiter=limit=0.98'].filter(Boolean).join(',');
+      return { args: ['-map', '0:v', '-map', '0:a', '-filter:a', filter, ...codec], outExt };
     },
   }),
   ffmpegTool({
@@ -592,20 +605,28 @@ export default [
     cat: 'video',
     action: 'Redimensionar',
     fields: [
-      { key: 'size', label: 'Tamaño', type: 'select', value: '1280x720', options: SIZES },
+      { key: 'size', label: 'Tamaño', type: 'select', value: '1280x720', options: [...SIZES, ['custom', 'Otro tamaño…']] },
+      { key: 'width', label: 'Ancho (px)', type: 'number', min: 16, max: 7680, value: 1280, when: (v) => v.size === 'custom' },
+      { key: 'height', label: 'Alto (px)', type: 'number', min: 16, max: 7680, value: 720, when: (v) => v.size === 'custom' },
       {
         key: 'mode',
         label: 'Si la forma no coincide',
         type: 'select',
         value: 'fit',
         options: [
-          ['fit', 'Encajar con bandas negras'],
+          ['fit', 'Encajar con bandas'],
+          ['blur', 'Encajar sobre el mismo video desenfocado'],
           ['fill', 'Llenar recortando los bordes'],
           ['stretch', 'Estirar'],
         ],
       },
+      { key: 'bars', label: 'Color de las bandas', type: 'color', value: '#000000', when: (v) => v.mode === 'fit' },
     ],
-    build: (v) => ({ args: [...x264(23, resizeFilter(v.size, v.mode)), '-c:a', 'aac', '-movflags', '+faststart'], outExt: 'mp4' }),
+    build(v) {
+      const size = v.size === 'custom' ? `${v.width}x${v.height}` : v.size;
+      if (v.size === 'custom' && !(v.width >= 16 && v.height >= 16)) throw new Error('Indica el ancho y el alto.');
+      return { args: [...x264(23, resizeFilter(size, v.mode, v.bars)), '-c:a', 'aac', '-movflags', '+faststart'], outExt: 'mp4' };
+    },
   }),
   {
     ...ffmpegTool({
@@ -762,4 +783,4 @@ export default [
 /** Graves, medios, agudos (dB) of the equalizer's styles. */
 const EQ_PRESETS = { bass: [8, 0, 1], voice: [-4, 4, 3], bright: [0, 1, 6], phone: [-6, 6, -6], radio: [-3, 5, -3], 'less-bass': [-8, 0, 0] };
 
-export { ffmpegTool, FFMPEG_NOTE, time, range, x264, audioCodec, audioFormat, bitrate, startField, endField };
+export { resizeFilter, ffmpegTool, FFMPEG_NOTE, time, range, x264, audioCodec, audioFormat, bitrate, startField, endField };
