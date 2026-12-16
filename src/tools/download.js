@@ -165,16 +165,15 @@ function infoPanel({ values, control }) {
 const LOSSY = new Set(['mp3', 'm4a', 'ogg', 'opus']);
 const TYPES = { mp3: 'audio/mpeg', m4a: 'audio/mp4', opus: 'audio/ogg', ogg: 'audio/ogg', webm: 'audio/webm', flac: 'audio/flac', wav: 'audio/wav', mkv: 'video/x-matroska', mp4: 'video/mp4' };
 
-/** What is sent to yt-dlp: without the advanced options, MP3 for audio and the best video in MP4. */
+/** What is sent to yt-dlp (the formats are under "Más opciones": MP3 and MP4 unless changed there). */
 function choices(v) {
-  const advanced = !!v.advanced;
   return {
     kind: v.kind,
     quality: v.quality,
     audioQuality: v.audioQuality,
-    audioFormat: advanced ? v.audioFormat : 'mp3',
-    videoFormat: advanced ? v.videoFormat : 'mp4',
-    videoCodec: advanced ? v.videoCodec : '',
+    audioFormat: v.audioFormat || 'mp3',
+    videoFormat: v.videoFormat || 'mp4',
+    videoCodec: v.videoCodec || '',
   };
 }
 
@@ -243,6 +242,7 @@ export default [
       },
       {
         key: 'quality',
+        group: '', // with the link and the kind, not under "Salida"
         label: 'Calidad máxima de video',
         when: (v) => v.kind === 'video',
         type: 'select',
@@ -259,6 +259,7 @@ export default [
       },
       {
         key: 'audioQuality',
+        group: '', // with the link and the kind, not under "Salida"
         label: 'Calidad del audio',
         // Lossless formats and the original track keep the sound as it is: there is nothing to choose.
         when: (v) => v.kind === 'audio' && LOSSY.has(choices(v).audioFormat),
@@ -275,11 +276,11 @@ export default [
           ['64', '64 kbps (voz, pesa muy poco)'],
         ],
       },
-      { key: 'advanced', label: 'Opciones avanzadas', type: 'checkbox' },
       {
         key: 'audioFormat',
         label: 'Formato del audio',
-        when: (v) => v.advanced && v.kind === 'audio',
+        more: true,
+        when: (v) => v.kind === 'audio',
         type: 'select',
         value: 'mp3',
         // The formats of the app's audio tools (tools/media.js), and the track as the site has it.
@@ -296,7 +297,8 @@ export default [
       {
         key: 'videoFormat',
         label: 'Formato del video',
-        when: (v) => v.advanced && v.kind === 'video',
+        more: true,
+        when: (v) => v.kind === 'video',
         type: 'select',
         value: 'mp4',
         // The formats of "Convertir video" (tools/media.js).
@@ -313,7 +315,8 @@ export default [
         key: 'videoCodec',
         label: 'Códec de video',
         // MOV and AVI always get H.264, WebM always VP9: only MP4 and MKV leave a choice.
-        when: (v) => v.advanced && v.kind === 'video' && ['mp4', 'mkv'].includes(v.videoFormat),
+        more: true,
+        when: (v) => v.kind === 'video' && ['mp4', 'mkv'].includes(v.videoFormat),
         type: 'select',
         value: '',
         options: [

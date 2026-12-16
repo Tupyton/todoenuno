@@ -99,7 +99,7 @@ export default [
     action: 'Dibujar',
     fields: [
       {
-        key: 'kind',
+        key: 'kind', group: 'Dibujo',
         label: 'Dibujo',
         type: 'select',
         value: 'wave',
@@ -108,12 +108,12 @@ export default [
           ['spectrum', 'Espectrograma'],
         ],
       },
-      { key: 'width', label: 'Ancho (px)', type: 'number', min: 200, max: 4000, value: 1920 },
-      { key: 'height', label: 'Alto (px)', type: 'number', min: 100, max: 2000, value: 480 },
-      { key: 'color', label: 'Color de la onda', type: 'color', value: '#c24127', when: (v) => v.kind === 'wave' },
-      { key: 'split', label: 'Un dibujo por canal (izquierdo y derecho)', type: 'checkbox', value: false, when: (v) => v.kind === 'wave' },
+      { key: 'width', group: 'Dibujo', label: 'Ancho (px)', type: 'number', min: 200, max: 4000, value: 1920 },
+      { key: 'height', group: 'Dibujo', label: 'Alto (px)', type: 'number', min: 100, max: 2000, value: 480 },
+      { key: 'color', group: 'Colores', label: 'Color de la onda', type: 'color', value: '#c24127', when: (v) => v.kind === 'wave' },
+      { key: 'split', group: 'Dibujo', label: 'Un dibujo por canal (izquierdo y derecho)', type: 'checkbox', value: false, when: (v) => v.kind === 'wave' },
       {
-        key: 'palette',
+        key: 'palette', group: 'Colores',
         label: 'Colores',
         type: 'select',
         value: 'intensity',
@@ -127,8 +127,8 @@ export default [
         ],
         when: (v) => v.kind === 'spectrum',
       },
-      { key: 'transparent', label: 'Fondo transparente', type: 'checkbox', value: true, when: (v) => v.kind === 'wave' },
-      { key: 'background', label: 'Color de fondo', type: 'color', value: '#ffffff', when: (v) => v.kind === 'wave' && !v.transparent },
+      { key: 'transparent', group: 'Colores', label: 'Fondo transparente', type: 'checkbox', value: true, when: (v) => v.kind === 'wave' },
+      { key: 'background', group: 'Colores', label: 'Color de fondo', type: 'color', value: '#ffffff', when: (v) => v.kind === 'wave' && !v.transparent },
     ],
     build(v) {
       const size = `${Math.round(v.width)}x${Math.round(v.height)}`;

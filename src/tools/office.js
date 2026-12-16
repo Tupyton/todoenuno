@@ -604,7 +604,7 @@ export default [
     action: 'Convertir',
     fields: [
       {
-        key: 'delimiter',
+        key: 'delimiter', group: 'Lectura del CSV',
         label: 'Separador',
         type: 'select',
         value: 'auto',
@@ -616,9 +616,9 @@ export default [
           ['pipe', 'Barra ( | )'],
         ],
       },
-      { key: 'numbers', label: 'Convertir los números (para poder sumarlos)', type: 'checkbox', value: true },
+      { key: 'numbers', group: 'Lectura del CSV', label: 'Convertir los números (para poder sumarlos)', type: 'checkbox', value: true },
       {
-        key: 'decimal',
+        key: 'decimal', group: 'Lectura del CSV',
         label: 'Decimales escritos con',
         type: 'select',
         value: 'point',
@@ -628,9 +628,9 @@ export default [
         ],
         when: (v) => v.numbers,
       },
-      { key: 'sheet', label: 'Nombre de la hoja', value: 'Hoja1' },
-      { key: 'filter', label: 'Filtros en la primera fila', type: 'checkbox', value: true },
-      { key: 'widths', label: 'Ancho de columnas según el contenido', type: 'checkbox', value: true },
+      { key: 'sheet', group: 'Hoja', label: 'Nombre de la hoja', value: 'Hoja1' },
+      { key: 'filter', group: 'Hoja', label: 'Filtros en la primera fila', type: 'checkbox', value: true },
+      { key: 'widths', group: 'Hoja', label: 'Ancho de columnas según el contenido', type: 'checkbox', value: true },
       {
         key: 'format',
         label: 'Formato',

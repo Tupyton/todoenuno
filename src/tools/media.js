@@ -376,7 +376,7 @@ export default [
     action: 'Comprimir',
     fields: [
       {
-        key: 'mode',
+        key: 'mode', group: 'Compresión',
         label: 'Cómo comprimir',
         type: 'select',
         value: 'quality',
@@ -385,10 +385,10 @@ export default [
           ['size', 'Que pese como máximo…'],
         ],
       },
-      { key: 'crf', label: 'Compresión (CRF)', type: 'range', min: 18, max: 40, value: 28, hint: 'Más alto = menos peso y menos calidad. 23 se ve casi igual.', when: (v) => v.mode !== 'size' },
-      { key: 'mb', label: 'Peso máximo (MB)', type: 'number', min: 1, step: 'any', value: 16, hint: 'WhatsApp: 16 MB para enviarlo como video. Correo: unos 25 MB.', when: (v) => v.mode === 'size' },
+      { key: 'crf', group: 'Compresión', label: 'Compresión (CRF)', type: 'range', min: 18, max: 40, value: 28, hint: 'Más alto = menos peso y menos calidad. 23 se ve casi igual.', when: (v) => v.mode !== 'size' },
+      { key: 'mb', group: 'Compresión', label: 'Peso máximo (MB)', type: 'number', min: 1, step: 'any', value: 16, hint: 'WhatsApp: 16 MB para enviarlo como video. Correo: unos 25 MB.', when: (v) => v.mode === 'size' },
       {
-        key: 'height',
+        key: 'height', group: 'Compresión',
         label: 'Resolución máxima',
         type: 'select',
         value: '',
@@ -455,12 +455,12 @@ export default [
     action: 'Crear GIF',
     timeline: { start: 'start', length: 'duration' },
     fields: [
-      { ...startField, hint: 'Segundos o mm:ss.' },
-      { key: 'duration', label: 'Duración (s)', type: 'number', min: 0.1, step: 0.1, value: 5 },
-      { key: 'fps', label: 'Fotogramas por segundo', type: 'number', min: 1, max: 30, value: 12 },
-      { key: 'width', label: 'Ancho (px)', type: 'number', min: 16, value: 480 },
+      { ...startField, group: 'Fragmento', hint: 'Segundos o mm:ss.' },
+      { key: 'duration', group: 'Fragmento', label: 'Duración (s)', type: 'number', min: 0.1, step: 0.1, value: 5 },
+      { key: 'fps', group: 'Imagen', label: 'Fotogramas por segundo', type: 'number', min: 1, max: 30, value: 12 },
+      { key: 'width', group: 'Imagen', label: 'Ancho (px)', type: 'number', min: 16, value: 480 },
       {
-        key: 'loop',
+        key: 'loop', group: 'Imagen',
         label: 'Repetición',
         type: 'select',
         value: '0',
@@ -470,7 +470,7 @@ export default [
           ['2', '3 veces'],
         ],
       },
-      { key: 'speed', label: 'Velocidad', type: 'select', value: '1', options: [['0.5', '0,5×'], ['1', 'Normal'], ['1.5', '1,5×'], ['2', '2×']] },
+      { key: 'speed', group: 'Fragmento', label: 'Velocidad', type: 'select', value: '1', options: [['0.5', '0,5×'], ['1', 'Normal'], ['1.5', '1,5×'], ['2', '2×']] },
     ],
     build(v) {
       if (!(v.duration > 0) || !(v.fps > 0) || !(v.width > 0)) throw new Error('Duración, fotogramas y ancho deben ser mayores que cero.');
@@ -746,7 +746,7 @@ export default [
     action: 'Aplicar',
     fields: [
       {
-        key: 'preset',
+        key: 'preset', group: 'Sonido',
         label: 'Estilo',
         type: 'select',
         value: 'custom',
@@ -760,9 +760,9 @@ export default [
           ['less-bass', 'Menos graves (quitar retumbe)'],
         ],
       },
-      { key: 'bass', label: 'Graves (dB)', type: 'range', min: -15, max: 15, step: 1, value: 4, when: (v) => v.preset === 'custom' || !v.preset },
-      { key: 'mid', label: 'Medios (dB)', type: 'range', min: -15, max: 15, step: 1, value: 0, when: (v) => v.preset === 'custom' || !v.preset },
-      { key: 'treble', label: 'Agudos (dB)', type: 'range', min: -15, max: 15, step: 1, value: 0, when: (v) => v.preset === 'custom' || !v.preset },
+      { key: 'bass', group: 'Sonido', label: 'Graves (dB)', type: 'range', min: -15, max: 15, step: 1, value: 4, when: (v) => v.preset === 'custom' || !v.preset },
+      { key: 'mid', group: 'Sonido', label: 'Medios (dB)', type: 'range', min: -15, max: 15, step: 1, value: 0, when: (v) => v.preset === 'custom' || !v.preset },
+      { key: 'treble', group: 'Sonido', label: 'Agudos (dB)', type: 'range', min: -15, max: 15, step: 1, value: 0, when: (v) => v.preset === 'custom' || !v.preset },
       audioFormat,
       bitrate,
     ],

@@ -505,8 +505,43 @@ export function resultView(onRename) {
 /** While a tool with its own page is being built: the result views it creates (see keepCustom). */
 let collecting = null;
 
+// Settings of the file that comes out: with several options, they go together under "Salida".
+const OUTPUT_KEYS = new Set(['format', 'quality', 'kbps']);
+
+/**
+ * The fields in titled sections, so a tool with many options reads in order: each field's `group`
+ * (fields without one first, untitled), the output settings under "Salida" and the `more` ones folded
+ * under "Más opciones". Checkboxes go on a row of their own in each section, aligned. `update()` hides
+ * a section whose fields are all hidden (see `when`).
+ */
+function fieldLayout(specs, els) {
+  const many = specs.length > 4;
+  const sections = new Map();
+  const bucket = (title) => sections.get(title) || sections.set(title, { fields: [], checks: [] }).get(title);
+  const folded = { fields: [], checks: [] };
+  specs.forEach((f, i) => {
+    const place = f.more ? folded : bucket(f.group ?? (many && OUTPUT_KEYS.has(f.key) ? 'Salida' : ''));
+    (f.type === 'checkbox' ? place.checks : place.fields).push(els[i]);
+  });
+  const body = ({ fields, checks }) => [fields.length > 0 && h('div', { class: 'fields' }, fields), checks.length > 0 && h('div', { class: 'checks' }, checks)];
+  // Untitled first and "Salida" last, the rest in the order the tool lists them.
+  const order = [...sections.keys()].sort((a, b) => (a === '' ? -1 : b === '' ? 1 : (a === 'Salida') - (b === 'Salida')));
+  const blocks = order.map((title) => h('section', { class: 'field-group' }, title && h('h3', {}, title), body(sections.get(title))));
+  // "Más opciones" right before "Salida": the extras of the work itself, then how the file comes out.
+  if (folded.fields.length || folded.checks.length) {
+    const more = h('details', { class: 'field-group more' }, h('summary', {}, 'Más opciones'), body(folded));
+    blocks.splice(order.at(-1) === 'Salida' ? blocks.length - 1 : blocks.length, 0, more);
+  }
+  return {
+    el: h('div', { class: 'field-groups' }, blocks),
+    update() {
+      for (const block of blocks) block.hidden = [...block.querySelectorAll('.field')].every((field) => field.hidden);
+    },
+  };
+}
+
 export function fieldEl(field, values, onInput) {
-  const { key, label, type = 'text', value, options, hint, when, pick, ...attrs } = field;
+  const { key, label, type = 'text', value, options, hint, when, pick, group, more, ...attrs } = field;
   const numeric = type === 'number' || type === 'range';
   const read = (input) => (type === 'checkbox' ? input.checked : numeric ? Number(input.value) : input.value);
 
@@ -696,10 +731,12 @@ function buildTool(tool, root, store, saved) {
   const fields = (tool.fields || []).map((f) => fieldEl({ ...f, value: saved?.values?.[f.key] ?? f.value }, values, onInput));
   /** The input of the field with that key, for the timeline (`tool.timeline`: { start, end } / { start, length } / { at }). */
   /** Fields with `when(values)` are shown only while it is true (audio quality only for audio…). */
+  const layout = fieldLayout(tool.fields || [], fields);
   function showFields() {
     (tool.fields || []).forEach((f, i) => {
       if (f.when) fields[i].hidden = !f.when(values);
     });
+    layout.update();
   }
   showFields();
   const inputOf = (key) => fields[(tool.fields || []).findIndex((f) => f.key === key)]?.querySelector('input, select, textarea');
@@ -804,7 +841,7 @@ function buildTool(tool, root, store, saved) {
     ...[
       zone?.el,
       textIn,
-      fields.length > 0 && h('div', { class: 'fields' }, fields),
+      fields.length > 0 && layout.el,
       panel,
       live?.el,
       tool.note && h('p', { class: 'note' }, tool.note),

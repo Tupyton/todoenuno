@@ -1657,3 +1657,47 @@ canvas.signature {
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
+
+/* Option sections of a tool (fieldLayout in tool-page.js). */
+.field-groups {
+  display: grid;
+  gap: 18px;
+}
+
+.field-group h3 {
+  margin: 0 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.field-group > .checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+}
+
+.field-group > .fields + .checks {
+  margin-top: 12px;
+}
+
+.field-group.more > summary {
+  width: max-content;
+  padding: 4px 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.field-group.more[open] > summary {
+  margin-bottom: 10px;
+}
+
+.field-group.more > summary:hover {
+  color: var(--text);
+}
