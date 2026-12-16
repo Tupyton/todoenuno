@@ -31,7 +31,26 @@ function joinVideos({ files, v, progress }) {
 function joinAudios({ files, v, progress }) {
   if (files.length < 2) throw new Error('Elige al menos dos audios.');
   const inputs = named(files);
-  const filter = `${files.map((_, i) => `[${i}:a]${SAME_AUDIO}[a${i}]`).join(';')};${files.map((_, i) => `[a${i}]`).join('')}concat=n=${files.length}:v=0:a=1[a]`;
+  const prepared = files.map((_, i) => `[${i}:a]${SAME_AUDIO}[a${i}]`).join(';');
+  const fade = Number(v.crossfade) || 0;
+  const gap = Number(v.gap) || 0;
+  let joined;
+  if (fade > 0) {
+    // Each song fades into the next one.
+    const steps = [];
+    let last = 'a0';
+    for (let i = 1; i < files.length; i++) {
+      const out = i === files.length - 1 ? 'a' : `x${i}`;
+      steps.push(`[${last}][a${i}]acrossfade=d=${fade}[${out}]`);
+      last = out;
+    }
+    joined = steps.join(';');
+  } else if (gap > 0) {
+    // A moment of silence between them.
+    const pads = files.map((_, i) => (i < files.length - 1 ? `[a${i}]apad=pad_dur=${gap}[p${i}]` : '')).filter(Boolean).join(';');
+    joined = `${pads};${files.map((_, i) => (i < files.length - 1 ? `[p${i}]` : `[a${i}]`)).join('')}concat=n=${files.length}:v=0:a=1[a]`;
+  } else joined = `${files.map((_, i) => `[a${i}]`).join('')}concat=n=${files.length}:v=0:a=1[a]`;
+  const filter = `${prepared};${joined}`;
   return execFFmpeg({
     inputs,
     args: [...asInputs(inputs), '-filter_complex', filter, '-map', '[a]', ...audioCodec(v.format, v.kbps)],
@@ -69,7 +88,8 @@ async function textOverVideo({ file, v, progress }) {
   const [width, height] = await videoSize(file);
   if (!width) throw new Error('No se pudo leer el tamaño del video.');
   const size = Math.max(12, (Math.min(width, height) * v.size) / 100);
-  const font = `700 ${size}px system-ui, 'Segoe UI', Roboto, sans-serif`;
+  const family = { serif: 'Georgia, serif', mono: 'ui-monospace, monospace', impact: "Impact, 'Arial Black', sans-serif" }[v.font] || "system-ui, 'Segoe UI', Roboto, sans-serif";
+  const font = `${v.font === 'impact' ? 400 : 700} ${size}px ${family}`;
   const probe = makeCanvas(1, 1).getContext('2d');
   probe.font = font;
   const lines = [];
@@ -89,12 +109,26 @@ async function textOverVideo({ file, v, progress }) {
   ctx.font = font;
   ctx.textAlign = 'center';
   ctx.lineJoin = 'round';
+  const style = v.style || 'outline';
+  if (style === 'box') {
+    // A dark band behind the text, as subtitles on TV.
+    const widest = Math.max(...lines.map((line) => ctx.measureText(line).width));
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+    ctx.beginPath();
+    ctx.roundRect((width - widest) / 2 - size * 0.4, 0, widest + size * 0.8, canvas.height, size * 0.25);
+    ctx.fill();
+  }
+  if (style === 'shadow') {
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.75)';
+    ctx.shadowBlur = size / 5;
+    ctx.shadowOffsetY = size / 14;
+  }
   ctx.lineWidth = size / 6;
   ctx.strokeStyle = '#000';
   ctx.fillStyle = v.colour;
   lines.forEach((line, i) => {
     const y = size * 1.25 * i + size * 1.1;
-    ctx.strokeText(line, width / 2, y);
+    if (style === 'outline') ctx.strokeText(line, width / 2, y);
     ctx.fillText(line, width / 2, y);
   });
   const y = { top: 'H*0.05', middle: '(H-h)/2', bottom: 'H-h-H*0.05' }[v.position];
@@ -277,6 +311,30 @@ export default [
       },
       { key: 'size', label: 'Tamaño', type: 'range', min: 3, max: 20, value: 7 },
       { key: 'colour', label: 'Color', type: 'color', value: '#ffffff' },
+      {
+        key: 'style',
+        label: 'Estilo',
+        type: 'select',
+        value: 'outline',
+        options: [
+          ['outline', 'Contorno negro'],
+          ['shadow', 'Sombra'],
+          ['box', 'Franja oscura detrás (como subtítulos)'],
+          ['plain', 'Sin efecto'],
+        ],
+      },
+      {
+        key: 'font',
+        label: 'Letra',
+        type: 'select',
+        value: 'sans',
+        options: [
+          ['sans', 'Sin remates'],
+          ['serif', 'Con remates'],
+          ['impact', 'Impact (memes)'],
+          ['mono', 'Monoespaciada'],
+        ],
+      },
       { key: 'start', label: 'Mostrar desde', placeholder: '0:00', hint: 'Vacío = todo el video.' },
       { key: 'end', label: 'Mostrar hasta', placeholder: '0:10' },
     ],
@@ -401,9 +459,25 @@ export default [
     desc: 'Junta varios audios en uno, en el orden de la lista.',
     cat: 'audio',
     action: 'Unir',
-    files: { accept: 'audio/*,video/*', multiple: true },
-    fields: [audioFormat, bitrate],
-    note: FFMPEG_NOTE,
-    run: joinAudios,
+    files: { accept: 'audio/*,video/*,.opus', multiple: true },
+    fields: [
+      {
+        key: 'transition',
+        label: 'Entre un audio y otro',
+        type: 'select',
+        value: 'none',
+        options: [
+          ['none', 'Seguidos'],
+          ['crossfade', 'Fundido cruzado'],
+          ['gap', 'Un silencio'],
+        ],
+      },
+      { key: 'crossfade', label: 'Duración del fundido (s)', type: 'number', min: 0.5, max: 15, step: 0.5, value: 3, when: (v) => v.transition === 'crossfade' },
+      { key: 'gap', label: 'Duración del silencio (s)', type: 'number', min: 0.5, max: 30, step: 0.5, value: 2, when: (v) => v.transition === 'gap' },
+      audioFormat,
+      bitrate,
+    ],
+    note: `Ordena los audios con las flechas de la lista. ${FFMPEG_NOTE}`,
+    run: ({ v, ...rest }) => joinAudios({ ...rest, v: { ...v, crossfade: v.transition === 'crossfade' ? v.crossfade : 0, gap: v.transition === 'gap' ? v.gap : 0 } }),
   },
 ];

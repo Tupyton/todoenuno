@@ -45,6 +45,20 @@ function videoArgs(format, { quality = 'medium', p = '', audio = true } = {}) {
   return [...x264(crf, scale), ...sound('aac'), ...(format === 'mp4' || format === 'mov' ? ['-movflags', '+faststart'] : [])];
 }
 
+/** Seconds of a time already checked by time() ("1:30" → 90), or null. */
+const seconds = (t) => (t ? t.split(':').reduce((total, part) => total * 60 + Number(part), 0) : null);
+
+/** -filter:a with fades at the start and end of the cut (afade), or nothing when none was asked. */
+async function fades(v, file, start, end) {
+  const fadeIn = Number(v.fadeIn) || 0;
+  const fadeOut = Number(v.fadeOut) || 0;
+  if (!fadeIn && !fadeOut) return [];
+  // -ss before the input makes the cut start at 0, so the fade-out needs the cut's own length.
+  const length = (seconds(end) ?? (await duration(file))) - (seconds(start) ?? 0);
+  const parts = [fadeIn && `afade=t=in:st=0:d=${fadeIn}`, fadeOut && length > 0 && `afade=t=out:st=${Math.max(0, length - fadeOut)}:d=${fadeOut}`];
+  return ['-filter:a', parts.filter(Boolean).join(',')];
+}
+
 /** Length in seconds of a video or audio file, read by the browser; null when it cannot tell. */
 function duration(file) {
   return new Promise((resolve) => {
@@ -282,13 +296,19 @@ export default [
       startField,
       endField,
       { key: 'exact', label: 'Corte exacto (recodifica, más lento)', type: 'checkbox', hint: 'Sin marcar: instantáneo, pero el corte cae en el fotograma clave más cercano.' },
+      { key: 'fadeIn', label: 'Entrada desde negro (s)', type: 'number', min: 0, max: 10, step: 0.5, value: 0, when: (v) => v.exact },
+      { key: 'fadeOut', label: 'Salida a negro (s)', type: 'number', min: 0, max: 10, step: 0.5, value: 0, when: (v) => v.exact },
     ],
-    build(v, file) {
-      const pre = range(time(v.start, 'El inicio'), time(v.end, 'El fin'));
+    async build(v, file) {
+      const [start, end] = [time(v.start, 'El inicio'), time(v.end, 'El fin')];
+      const pre = range(start, end);
       if (!pre.length) throw new Error('Indica el inicio, el fin o ambos.');
-      return v.exact
-        ? { pre, args: VIDEO_CODECS.mp4, outExt: 'mp4' }
-        : { pre, args: ['-c', 'copy', '-avoid_negative_ts', 'make_zero'], outExt: ext(file.name) || 'mp4' };
+      if (!v.exact) return { pre, args: ['-c', 'copy', '-avoid_negative_ts', 'make_zero'], outExt: ext(file.name) || 'mp4' };
+      const sound = await fades(v, file, start, end);
+      if (!sound.length) return { pre, args: VIDEO_CODECS.mp4, outExt: 'mp4' };
+      // The same fades for the picture: from and to black.
+      const picture = sound[1].replaceAll('afade', 'fade');
+      return { pre, args: [...x264(23, picture), ...sound, '-c:a', 'aac', '-movflags', '+faststart'], outExt: 'mp4' };
     },
   }),
   ffmpegTool({
@@ -629,11 +649,19 @@ export default [
     cat: 'audio',
     action: 'Recortar',
     timeline: { start: 'start', end: 'end' },
-    fields: [startField, endField, audioFormat, bitrate],
-    build(v) {
-      const pre = range(time(v.start, 'El inicio'), time(v.end, 'El fin'));
+    fields: [
+      startField,
+      endField,
+      { key: 'fadeIn', label: 'Entrada suave (s)', type: 'number', min: 0, max: 30, step: 0.5, value: 0 },
+      { key: 'fadeOut', label: 'Salida suave (s)', type: 'number', min: 0, max: 30, step: 0.5, value: 0 },
+      audioFormat,
+      bitrate,
+    ],
+    async build(v, file) {
+      const [start, end] = [time(v.start, 'El inicio'), time(v.end, 'El fin')];
+      const pre = range(start, end);
       if (!pre.length) throw new Error('Indica el inicio, el fin o ambos.');
-      return { pre, args: ['-vn', ...audioCodec(v.format, v.kbps)], outExt: v.format };
+      return { pre, args: ['-vn', ...(await fades(v, file, start, end)), ...audioCodec(v.format, v.kbps)], outExt: v.format };
     },
   }),
   ffmpegTool({
@@ -693,22 +721,45 @@ export default [
     cat: 'audio',
     action: 'Aplicar',
     fields: [
-      { key: 'bass', label: 'Graves (dB)', type: 'range', min: -15, max: 15, step: 1, value: 4 },
-      { key: 'mid', label: 'Medios (dB)', type: 'range', min: -15, max: 15, step: 1, value: 0 },
-      { key: 'treble', label: 'Agudos (dB)', type: 'range', min: -15, max: 15, step: 1, value: 0 },
+      {
+        key: 'preset',
+        label: 'Estilo',
+        type: 'select',
+        value: 'custom',
+        options: [
+          ['custom', 'A mi gusto (los controles de abajo)'],
+          ['bass', 'Más graves'],
+          ['voice', 'Voz más clara (podcast, clases)'],
+          ['bright', 'Más brillo'],
+          ['phone', 'Altavoz de teléfono'],
+          ['radio', 'Radio antigua'],
+          ['less-bass', 'Menos graves (quitar retumbe)'],
+        ],
+      },
+      { key: 'bass', label: 'Graves (dB)', type: 'range', min: -15, max: 15, step: 1, value: 4, when: (v) => v.preset === 'custom' || !v.preset },
+      { key: 'mid', label: 'Medios (dB)', type: 'range', min: -15, max: 15, step: 1, value: 0, when: (v) => v.preset === 'custom' || !v.preset },
+      { key: 'treble', label: 'Agudos (dB)', type: 'range', min: -15, max: 15, step: 1, value: 0, when: (v) => v.preset === 'custom' || !v.preset },
       audioFormat,
       bitrate,
     ],
-    build: (v) => ({
-      args: [
-        '-vn',
-        '-filter:a',
-        `bass=g=${v.bass}:f=100,equalizer=f=1000:t=q:w=1:g=${v.mid},treble=g=${v.treble}:f=8000,alimiter=limit=0.98`,
-        ...audioCodec(v.format, v.kbps),
-      ],
-      outExt: v.format,
-    }),
+    build: (v) => {
+      const [bass, mid, treble] = EQ_PRESETS[v.preset] || [v.bass, v.mid, v.treble];
+      // "phone" and "radio" also cut what those speakers cannot play.
+      const band = { phone: 'highpass=f=300,lowpass=f=3400,', radio: 'highpass=f=200,lowpass=f=5000,' }[v.preset] || '';
+      return {
+        args: [
+          '-vn',
+          '-filter:a',
+          `${band}bass=g=${bass}:f=100,equalizer=f=1000:t=q:w=1:g=${mid},treble=g=${treble}:f=8000,alimiter=limit=0.98`,
+          ...audioCodec(v.format, v.kbps),
+        ],
+        outExt: v.format,
+      };
+    },
   }),
 ];
+
+/** Graves, medios, agudos (dB) of the equalizer's styles. */
+const EQ_PRESETS = { bass: [8, 0, 1], voice: [-4, 4, 3], bright: [0, 1, 6], phone: [-6, 6, -6], radio: [-3, 5, -3], 'less-bass': [-8, 0, 0] };
 
 export { ffmpegTool, FFMPEG_NOTE, time, range, x264, audioCodec, audioFormat, bitrate, startField, endField };
