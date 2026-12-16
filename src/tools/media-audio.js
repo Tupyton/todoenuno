@@ -54,12 +54,21 @@ export default [
           ['-23', 'Televisión (−23 LUFS)'],
         ],
       },
+      { key: 'denoise', label: 'Quitar ruido de fondo (ventilador, soplido, zumbido)', type: 'checkbox', value: false },
       audioFormat,
       bitrate,
     ],
     build: (v) => ({
       // loudnorm works at 192 kHz; the result goes back to a normal rate.
-      args: ['-vn', '-af', `loudnorm=I=${v.target}:TP=-1.5:LRA=11`, '-ar', '48000', ...audioCodec(v.format, v.kbps)],
+      // Noise first (hiss, fan, hum below 80 Hz), then the level, so the noise is not raised with the voice.
+      args: [
+        '-vn',
+        '-af',
+        [v.denoise && 'highpass=f=80,afftdn=nf=-25', `loudnorm=I=${v.target}:TP=-1.5:LRA=11`].filter(Boolean).join(','),
+        '-ar',
+        '48000',
+        ...audioCodec(v.format, v.kbps),
+      ],
       outExt: v.format,
     }),
   }),

@@ -693,14 +693,17 @@ export default [
     action: 'Aplicar',
     fields: [
       { key: 'volume', label: 'Volumen (%)', type: 'range', min: 0, max: 400, step: 5, value: 150 },
-      { key: 'speed', label: 'Velocidad', type: 'number', min: 0.25, max: 4, step: 0.05, value: 1, hint: 'Entre 0.25 y 4.' },
+      { key: 'speed', label: 'Velocidad', type: 'number', min: 0.25, max: 4, step: 0.05, value: 1, hint: 'Entre 0.25 y 4. 1,25 o 1,5 para escuchar clases y audios más rápido.' },
+      { key: 'chipmunk', label: 'Cambiar también el tono (como un disco acelerado)', type: 'checkbox', value: false, when: (v) => v.speed !== 1 },
       audioFormat,
       bitrate,
     ],
-    build: (v) => ({
-      args: ['-vn', '-filter:a', `volume=${v.volume / 100},${atempo(speedFactor(v))}`, ...audioCodec(v.format, v.kbps)],
-      outExt: v.format,
-    }),
+    build(v) {
+      const speed = speedFactor(v);
+      // atempo keeps the voice as it is; asetrate plays the samples faster, so it also goes higher.
+      const tempo = v.chipmunk ? `aresample=48000,asetrate=${Math.round(48000 * speed)},aresample=48000` : atempo(speed);
+      return { args: ['-vn', '-filter:a', `volume=${v.volume / 100},${tempo},alimiter=limit=0.98`, ...audioCodec(v.format, v.kbps)], outExt: v.format };
+    },
   }),
   ffmpegTool({
     id: 'audio-invertir',
