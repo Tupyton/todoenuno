@@ -118,11 +118,11 @@ function parseCsv(text, delimiter) {
   return rows.filter((r) => r.length > 1 || r[0] !== '');
 }
 
-/** Rows of a CSV text, guessing its delimiter. */
-export function csvRows(text) {
+/** Rows of a CSV text, with the given delimiter or guessing it. */
+export function csvRows(text, given) {
   const firstLine = text.split('\n', 1)[0];
   // The delimiter that splits the header into most columns.
-  const delimiter = [',', ';', '\t'].reduce((best, d) => (firstLine.split(d).length > firstLine.split(best).length ? d : best));
+  const delimiter = given || [',', ';', '\t', '|'].reduce((best, d) => (firstLine.split(d).length > firstLine.split(best).length ? d : best));
   return parseCsv(text.trim(), delimiter);
 }
 

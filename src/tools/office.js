@@ -1,6 +1,6 @@
 import { writeDocx } from '../lib/docx.js';
 import { encode } from '../lib/image.js';
-import { eachPage, renderPage } from '../lib/pdf.js';
+import { eachPage, parseRanges, renderPage } from '../lib/pdf.js';
 import { fileZone, resultView } from '../tool-page.js';
 import { base, clamp, h } from '../ui.js';
 import { csvRows } from './utilities.js';
@@ -264,13 +264,22 @@ async function openExcelDoc(file, doc) {
 
 const escapeHtml = (text) => text.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
+/** Whether page `n` (1-based) of `total` is among the chosen ones ("1-3, 5"; empty = all). */
+function chosen(v, n, total) {
+  if (!v.pages?.trim()) return true;
+  v.chosenSet ??= new Set(parseRanges(v.pages, total).map((i) => i + 1));
+  return v.chosenSet.has(n);
+}
+
 async function pdfToHtml({ file, v, progress }) {
   const pages = [];
+  v = { ...v };
   await eachPage(file, async (page, n, total) => {
+    if (!chosen(v, n, total)) return;
     const viewport = page.getViewport({ scale: 1 });
     if (v.mode === 'image') {
-      const canvas = await renderPage(page, 2);
-      pages.push(`<img src="${canvas.toDataURL('image/jpeg', 0.85)}" width="${Math.round(viewport.width)}" alt="Página ${n}">`);
+      const canvas = await renderPage(page, Number(v.scale) || 2);
+      pages.push(`<img src="${canvas.toDataURL('image/jpeg', (v.quality ?? 85) / 100)}" width="${Math.round(viewport.width)}" alt="Página ${n}">`);
     } else {
       const { paragraphs } = layout(await page.getTextContent(), viewport);
       const body = paragraphs.map(({ text, size, center }) => {
@@ -297,20 +306,42 @@ async function pdfToHtml({ file, v, progress }) {
 /** Plain numbers become numeric cells; anything else (dates, codes with leading zeros) stays as written. */
 const cellValue = (text) => (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(text) && text.length < 16 ? Number(text) : text);
 
-async function csvToExcel({ file }) {
-  const rows = csvRows(await file.text());
-  if (!rows.length) throw new Error('El CSV está vacío.');
-  const XLSX = await xlsx();
-  const book = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(rows.map((row) => row.map(cellValue))), 'Hoja1');
-  const bytes = XLSX.write(book, { type: 'array', bookType: 'xlsx', compression: true });
-  return { blob: new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name: `${base(file.name)}.xlsx` };
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const SHEET_TYPES = { xlsx: XLSX_TYPE, ods: 'application/vnd.oasis.opendocument.spreadsheet', csv: 'text/csv' };
+
+/** "1.234,56" → 1234.56 when the file writes decimals with a comma (Spanish, most of Europe). */
+const commaNumber = (text) => (/^-?\d{1,3}(\.\d{3})*(,\d+)?$|^-?\d+(,\d+)?$/.test(text) ? Number(text.replace(/\./g, '').replace(',', '.')) : text);
+
+/** A sheet with a filter on the header row and columns as wide as their longest value. */
+function tidySheet(XLSX, sheet, rows, { filter, widths }) {
+  if (!rows.length || !sheet['!ref']) return sheet;
+  if (filter) sheet['!autofilter'] = { ref: sheet['!ref'] };
+  if (widths) {
+    const columns = Math.max(...rows.map((r) => r.length));
+    sheet['!cols'] = Array.from({ length: columns }, (_, c) => ({ wch: Math.min(60, Math.max(6, ...rows.map((r) => String(r[c] ?? '').length + 1))) }));
+  }
+  return sheet;
 }
 
-const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const sheetName = (name) => String(name || 'Hoja1').replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Hoja1';
+
+async function csvToExcel({ file, v = {} }) {
+  const delimiter = { comma: ',', semicolon: ';', tab: '\t', pipe: '|' }[v.delimiter];
+  const rows = csvRows(await file.text(), delimiter);
+  if (!rows.length) throw new Error('El CSV está vacío.');
+  const convert = v.numbers === false ? (t) => t : v.decimal === 'comma' ? commaNumber : cellValue;
+  const values = rows.map((row) => row.map(convert));
+  const XLSX = await xlsx();
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, tidySheet(XLSX, XLSX.utils.aoa_to_sheet(values), values, { filter: v.filter, widths: v.widths !== false }), sheetName(v.sheet));
+  const type = v.format === 'ods' ? 'ods' : 'xlsx';
+  const bytes = XLSX.write(book, { type: 'array', bookType: type, compression: true });
+  return { blob: new Blob([bytes], { type: SHEET_TYPES[type] }), name: `${base(file.name)}.${type}` };
+}
+
 
 /** JSON (a list of objects, or of lists) to a sheet; a spreadsheet to JSON, one list of objects per sheet. */
-async function jsonExcel({ file }) {
+async function jsonExcel({ file, v = {} }) {
   const XLSX = await xlsx();
   if (/\.json$/i.test(file.name) || file.type === 'application/json') {
     let data;
@@ -333,14 +364,24 @@ async function jsonExcel({ file }) {
             : { valor: row },
       );
       const sheet = Array.isArray(flat[0]) ? XLSX.utils.aoa_to_sheet(flat) : XLSX.utils.json_to_sheet(flat);
-      XLSX.utils.book_append_sheet(book, sheet, name.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Hoja');
+      const table = XLSX.utils.sheet_to_json(sheet, { header: 1 });
+      XLSX.utils.book_append_sheet(book, tidySheet(XLSX, sheet, table, { filter: v.filter, widths: true }), sheetName(name));
     }
-    const bytes = XLSX.write(book, { type: 'array', bookType: 'xlsx', compression: true });
-    return { blob: new Blob([bytes], { type: XLSX_TYPE }), name: `${base(file.name)}.xlsx` };
+    const type = ['ods', 'csv'].includes(v.format) ? v.format : 'xlsx';
+    if (type === 'csv') {
+      // One CSV per sheet.
+      return book.SheetNames.map((name) => ({
+        blob: new Blob([XLSX.utils.sheet_to_csv(book.Sheets[name])], { type: 'text/csv' }),
+        name: `${base(file.name)}${book.SheetNames.length > 1 ? `-${name}` : ''}.csv`,
+      }));
+    }
+    const bytes = XLSX.write(book, { type: 'array', bookType: type, compression: true });
+    return { blob: new Blob([bytes], { type: SHEET_TYPES[type] }), name: `${base(file.name)}.${type}` };
   }
   const book = XLSX.read(await file.arrayBuffer(), { cellDates: true });
   const sheets = Object.fromEntries(book.SheetNames.map((name) => [name, XLSX.utils.sheet_to_json(book.Sheets[name], { defval: null })]));
-  const json = JSON.stringify(book.SheetNames.length === 1 ? sheets[book.SheetNames[0]] : sheets, null, 2);
+  const indent = { '2': 2, '4': 4, tab: '\t', min: 0 }[v.indent ?? '2'];
+  const json = JSON.stringify(book.SheetNames.length === 1 ? sheets[book.SheetNames[0]] : sheets, null, indent);
   return [json, { blob: new Blob([json], { type: 'application/json' }), name: `${base(file.name)}.json` }];
 }
 
@@ -438,10 +479,12 @@ function layout(content, viewport) {
 
 async function pdfToWord({ file, v, progress }) {
   const pages = [];
+  v = { ...v };
   await eachPage(file, async (page, n, total) => {
+    if (!chosen(v, n, total)) return;
     const viewport = page.getViewport({ scale: 1 });
     const size = { width: viewport.width, height: viewport.height };
-    if (v.mode === 'image') pages.push({ ...size, jpeg: await encode(await renderPage(page, 2), 'image/jpeg', 0.85) });
+    if (v.mode === 'image') pages.push({ ...size, jpeg: await encode(await renderPage(page, Number(v.scale) || 2), 'image/jpeg', (v.quality ?? 85) / 100) });
     else pages.push({ ...size, ...layout(await page.getTextContent(), viewport) });
     progress(n / total);
   });
@@ -476,6 +519,20 @@ export default [
           ['image', 'Idéntico al PDF (páginas como imagen, no editable)'],
         ],
       },
+      {
+        key: 'scale',
+        label: 'Resolución de las páginas',
+        type: 'select',
+        value: '2',
+        options: [
+          ['1.5', 'Media (108 ppp, pesa menos)'],
+          ['2', 'Alta (144 ppp)'],
+          ['3', 'Muy alta (216 ppp)'],
+        ],
+        when: (v) => v.mode === 'image',
+      },
+      { key: 'quality', label: 'Calidad de las páginas (%)', type: 'range', min: 40, max: 100, value: 85, when: (v) => v.mode === 'image' },
+      { key: 'pages', label: 'Páginas', placeholder: '1-3, 5', hint: 'Vacío = todas. Tócalas en la vista previa o escríbelas.', pick: true },
     ],
     note: 'El modo de texto recupera los párrafos, no las tablas, columnas ni imágenes. Un PDF escaneado solo se puede convertir en modo idéntico.',
     action: 'Convertir a Word',
@@ -519,6 +576,20 @@ export default [
           ['image', 'Idéntico al PDF (páginas como imagen)'],
         ],
       },
+      {
+        key: 'scale',
+        label: 'Resolución de las páginas',
+        type: 'select',
+        value: '2',
+        options: [
+          ['1.5', 'Media (108 ppp, pesa menos)'],
+          ['2', 'Alta (144 ppp)'],
+          ['3', 'Muy alta (216 ppp)'],
+        ],
+        when: (v) => v.mode === 'image',
+      },
+      { key: 'quality', label: 'Calidad de las páginas (%)', type: 'range', min: 40, max: 100, value: 85, when: (v) => v.mode === 'image' },
+      { key: 'pages', label: 'Páginas', placeholder: '1-3, 5', hint: 'Vacío = todas. Tócalas en la vista previa o escríbelas.', pick: true },
     ],
     note: 'El modo de texto recupera títulos y párrafos, no las tablas ni las imágenes.',
     action: 'Convertir a HTML',
@@ -528,9 +599,49 @@ export default [
     id: 'csv-excel',
     cat: 'documentos',
     name: 'CSV a Excel',
-    desc: 'Convierte un archivo CSV en una hoja de cálculo (.xlsx).',
+    desc: 'Convierte un CSV en una hoja de cálculo Excel o LibreOffice, con números y filtros listos.',
     files: { accept: '.csv,.tsv,.txt,text/csv', preview: false },
-    action: 'Convertir a Excel',
+    action: 'Convertir',
+    fields: [
+      {
+        key: 'delimiter',
+        label: 'Separador',
+        type: 'select',
+        value: 'auto',
+        options: [
+          ['auto', 'Detectarlo'],
+          ['comma', 'Coma ( , )'],
+          ['semicolon', 'Punto y coma ( ; )'],
+          ['tab', 'Tabulador'],
+          ['pipe', 'Barra ( | )'],
+        ],
+      },
+      { key: 'numbers', label: 'Convertir los números (para poder sumarlos)', type: 'checkbox', value: true },
+      {
+        key: 'decimal',
+        label: 'Decimales escritos con',
+        type: 'select',
+        value: 'point',
+        options: [
+          ['point', 'Punto (1234.56)'],
+          ['comma', 'Coma (1.234,56)'],
+        ],
+        when: (v) => v.numbers,
+      },
+      { key: 'sheet', label: 'Nombre de la hoja', value: 'Hoja1' },
+      { key: 'filter', label: 'Filtros en la primera fila', type: 'checkbox', value: true },
+      { key: 'widths', label: 'Ancho de columnas según el contenido', type: 'checkbox', value: true },
+      {
+        key: 'format',
+        label: 'Formato',
+        type: 'select',
+        value: 'xlsx',
+        options: [
+          ['xlsx', 'Excel (.xlsx)'],
+          ['ods', 'LibreOffice (.ods)'],
+        ],
+      },
+    ],
     run: csvToExcel,
   },
   {
@@ -540,6 +651,32 @@ export default [
     desc: 'Convierte una lista JSON en hoja de cálculo, o un Excel en JSON.',
     files: { accept: '.json,application/json,.xlsx,.xlsm', preview: false },
     action: 'Convertir',
+    fields: [
+      {
+        key: 'format',
+        label: 'De JSON a',
+        type: 'select',
+        value: 'xlsx',
+        options: [
+          ['xlsx', 'Excel (.xlsx)'],
+          ['ods', 'LibreOffice (.ods)'],
+          ['csv', 'CSV'],
+        ],
+      },
+      { key: 'filter', label: 'Filtros en la primera fila', type: 'checkbox', value: true },
+      {
+        key: 'indent',
+        label: 'De Excel a JSON, con sangría',
+        type: 'select',
+        value: '2',
+        options: [
+          ['2', '2 espacios'],
+          ['4', '4 espacios'],
+          ['tab', 'Tabulador'],
+          ['min', 'Sin espacios (compacto)'],
+        ],
+      },
+    ],
     note: 'Un JSON con varias listas ({ "Hoja1": [...], "Hoja2": [...] }) da una hoja por lista; un Excel con varias hojas da un objeto con una lista por hoja.',
     run: jsonExcel,
   },
