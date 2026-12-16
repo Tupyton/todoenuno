@@ -1,5 +1,5 @@
 import { drawn, encode, loadImage, makeCanvas, outputType, rename } from '../lib/image.js';
-import { fileZone, resultView } from '../tool-page.js';
+import { fieldEl, fileZone, resultView } from '../tool-page.js';
 import { clamp, h } from '../ui.js';
 
 const IMAGES = { accept: 'image/*', multiple: true };
@@ -254,15 +254,67 @@ async function favicons(file, v) {
   return [...files, `Pega esto en el <head> de tu página:\n\n${html}`];
 }
 
+const CROP_RATIOS = [
+  ['free', 'Libre'],
+  ['original', 'La de la foto'],
+  ['1:1', 'Cuadrada 1:1'],
+  ['4:5', 'Vertical 4:5 (Instagram)'],
+  ['3:4', 'Vertical 3:4'],
+  ['9:16', 'Vertical 9:16 (historias)'],
+  ['2:3', 'Vertical 2:3'],
+  ['4:3', 'Horizontal 4:3'],
+  ['3:2', 'Horizontal 3:2'],
+  ['16:9', 'Horizontal 16:9'],
+];
+
+/**
+ * Crop by hand: the selection starts as the biggest area with the chosen shape; drag inside it to move
+ * it, from a corner to resize it, or anywhere else to draw a new one.
+ */
 function renderCrop(root, keep) {
   let img = null;
   let file = null;
   let selection = null;
-  let origin = null;
+  let drag = null; // { mode: 'move' | 'new' | corner index, start, from }
   const canvas = h('canvas', { class: 'crop', hidden: true });
   const ctx = canvas.getContext('2d');
   const status = h('p', { class: 'status', role: 'status' });
   const out = resultView();
+  const values = {};
+  const ratioField = fieldEl({ key: 'ratio', label: 'Proporción', type: 'select', value: 'free', options: CROP_RATIOS }, values, () => {
+    selection = biggest();
+    paint();
+    save();
+  });
+  const formatField = fieldEl(format(), values, () => (qualityField.hidden = !lossy(values)));
+  const qualityField = fieldEl(quality(), values, () => {});
+  const settings = h('div', { class: 'fields' }, ratioField, formatField, qualityField);
+
+  /** Width / height of the chosen shape, or null when free. */
+  function ratio() {
+    if (values.ratio === 'free' || !img) return null;
+    if (values.ratio === 'original') return img.naturalWidth / img.naturalHeight;
+    const [a, b] = values.ratio.split(':').map(Number);
+    return a / b;
+  }
+
+  /** The largest area of the chosen shape, centred (the whole picture when free). */
+  function biggest() {
+    const r = ratio();
+    const [W, H] = [canvas.width, canvas.height];
+    if (!r) return { x: 0, y: 0, w: W, ht: H };
+    const w = Math.min(W, H * r);
+    const ht = w / r;
+    return { x: Math.round((W - w) / 2), y: Math.round((H - ht) / 2), w: Math.round(w), ht: Math.round(ht) };
+  }
+
+  const handle = () => Math.max(12, canvas.width / 40);
+  const corners = ({ x, y, w, ht }) => [
+    [x, y],
+    [x + w, y],
+    [x, y + ht],
+    [x + w, y + ht],
+  ];
 
   function paint() {
     ctx.drawImage(img, 0, 0);
@@ -273,10 +325,25 @@ function renderCrop(root, keep) {
     ctx.rect(0, 0, canvas.width, canvas.height);
     ctx.rect(x, y, w, ht);
     ctx.fill('evenodd');
+    const line = Math.max(1, canvas.width / 500);
+    // Thirds, as cameras show them, to place the subject.
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.lineWidth = line;
+    ctx.beginPath();
+    for (const f of [1 / 3, 2 / 3]) {
+      ctx.moveTo(x + w * f, y);
+      ctx.lineTo(x + w * f, y + ht);
+      ctx.moveTo(x, y + ht * f);
+      ctx.lineTo(x + w, y + ht * f);
+    }
+    ctx.stroke();
     ctx.strokeStyle = '#fff';
-    ctx.lineWidth = Math.max(1, canvas.width / 400);
+    ctx.lineWidth = line * 2;
     ctx.strokeRect(x, y, w, ht);
-    status.textContent = `Selección: ${w} × ${ht} px`;
+    ctx.fillStyle = '#fff';
+    const size = handle();
+    for (const [cx, cy] of corners(selection)) ctx.fillRect(cx - size / 2, cy - size / 2, size, size);
+    status.textContent = `Selección: ${w} × ${ht} px. Arrastra dentro para moverla o desde una esquina para cambiar su tamaño.`;
   }
 
   function point(event) {
@@ -287,24 +354,56 @@ function renderCrop(root, keep) {
     ];
   }
 
+  /** A box from a fixed corner to `p`, with the chosen shape and inside the picture. */
+  function boxFrom([ax, ay], [px, py]) {
+    let w = Math.abs(px - ax);
+    let ht = Math.abs(py - ay);
+    const r = ratio();
+    if (r) {
+      if (w / r > ht) ht = w / r;
+      else w = ht * r;
+      const maxW = px >= ax ? canvas.width - ax : ax;
+      const maxH = py >= ay ? canvas.height - ay : ay;
+      const fit = Math.min(1, maxW / w, maxH / ht);
+      w *= fit;
+      ht *= fit;
+    }
+    const x = px >= ax ? ax : ax - w;
+    const y = py >= ay ? ay : ay - ht;
+    return { x: Math.round(x), y: Math.round(y), w: Math.round(w), ht: Math.round(ht) };
+  }
+
   canvas.addEventListener('pointerdown', (event) => {
+    if (!img) return;
     canvas.setPointerCapture(event.pointerId);
-    origin = point(event);
+    const p = point(event);
+    const near = selection && corners(selection).findIndex(([cx, cy]) => Math.hypot(cx - p[0], cy - p[1]) < handle() * 1.5);
+    if (selection && near >= 0) {
+      // The opposite corner stays where it is.
+      drag = { mode: 'resize', anchor: corners(selection)[3 - near] };
+    } else if (selection && p[0] > selection.x && p[0] < selection.x + selection.w && p[1] > selection.y && p[1] < selection.y + selection.ht) {
+      drag = { mode: 'move', start: p, from: { ...selection } };
+    } else drag = { mode: 'new', anchor: p };
   });
   canvas.addEventListener('pointermove', (event) => {
-    if (!origin) return;
-    const [x, y] = point(event);
-    selection = {
-      x: Math.round(Math.min(x, origin[0])),
-      y: Math.round(Math.min(y, origin[1])),
-      w: Math.round(Math.abs(x - origin[0])),
-      ht: Math.round(Math.abs(y - origin[1])),
-    };
+    if (!drag) return;
+    const p = point(event);
+    if (drag.mode === 'move') {
+      const { from } = drag;
+      selection = {
+        ...from,
+        x: Math.round(clamp(from.x + p[0] - drag.start[0], 0, canvas.width - from.w)),
+        y: Math.round(clamp(from.y + p[1] - drag.start[1], 0, canvas.height - from.ht)),
+      };
+    } else selection = boxFrom(drag.anchor, p);
     paint();
   });
+  const save = () => keep?.save({ selection, ratio: values.ratio });
   canvas.addEventListener('pointerup', () => {
-    origin = null;
-    keep?.save({ selection });
+    drag = null;
+    if (selection && (selection.w < 2 || selection.ht < 2)) selection = biggest();
+    paint();
+    save();
   });
   // The marked area comes back with the picture after Android restarts the app.
   keep?.onRestore((saved) => {
@@ -331,8 +430,8 @@ function renderCrop(root, keep) {
     canvas.width = img.naturalWidth;
     canvas.height = img.naturalHeight;
     canvas.hidden = false;
+    selection = biggest();
     paint();
-    status.textContent = 'Arrastra sobre la imagen para marcar el área.';
   });
 
   const button = h(
@@ -342,26 +441,25 @@ function renderCrop(root, keep) {
       class: 'btn primary',
       async onclick() {
         if (!selection || selection.w < 1 || selection.ht < 1) {
-          status.textContent = 'Marca un área sobre la imagen primero.';
+          status.textContent = 'Elige una imagen primero.';
           return;
         }
         const { x, y, w, ht } = selection;
         const cropped = makeCanvas(w, ht);
         cropped.getContext('2d').drawImage(img, x, y, w, ht, 0, 0, w, ht);
-        const type = outputType(file, 'same');
-        out.show({ blob: await encode(cropped, type, 0.92), name: rename(file, 'recorte', type) });
+        const type = outputType(file, values.format);
+        out.show({ blob: await encode(cropped, type, (values.quality ?? 92) / 100), name: rename(file, 'recorte', type) });
       },
     },
     'Recortar',
   );
 
-  root.append(zone.el, canvas, status, button, out.el);
+  root.append(zone.el, settings, canvas, status, button, out.el);
   return () => {
     out.clear();
     zone.destroy();
   };
 }
-
 
 /** CSS filters of the "Estilo" choices of Filtros de imagen. */
 const PRESETS = {
