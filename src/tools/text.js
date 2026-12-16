@@ -198,7 +198,34 @@ function color(hex) {
     else hue = (rf - gf) / delta + 4;
   }
   hue = Math.round(hue * 60 + 360) % 360;
-  return `HEX: ${hex.toUpperCase()}\nRGB: rgb(${r}, ${g}, ${b})\nHSL: hsl(${hue}, ${Math.round(saturation * 100)}%, ${Math.round(light * 100)}%)`;
+  const k = 1 - max;
+  const cmyk = k === 1 ? [0, 0, 0, 100] : [rf, gf, bf].map((c) => Math.round(((1 - c - k) / (1 - k)) * 100)).concat(Math.round(k * 100));
+  const hsv = [hue, Math.round((max ? delta / max : 0) * 100), Math.round(max * 100)];
+  // Contrast with white and black text, as WCAG measures it: 4.5 or more reads well.
+  const lum = (c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const L = 0.2126 * lum(rf) + 0.7152 * lum(gf) + 0.0722 * lum(bf);
+  const ratio = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  const [onWhite, onBlack] = [ratio(L, 1), ratio(L, 0)];
+  const grade = (x) => `${x.toFixed(2)}:1 ${x >= 7 ? '(AAA)' : x >= 4.5 ? '(AA)' : x >= 3 ? '(solo texto grande)' : '(no se lee bien)'}`;
+  const toHex = (rgb) => `#${rgb.map((c) => Math.round(Math.min(255, Math.max(0, c))).toString(16).padStart(2, '0')).join('')}`.toUpperCase();
+  const mix = (target, t) => toHex([r, g, b].map((c, i) => c + (target[i] - c) * t));
+  const lighter = [0.2, 0.4, 0.6, 0.8].map((t) => mix([255, 255, 255], t));
+  const darker = [0.2, 0.4, 0.6, 0.8].map((t) => mix([0, 0, 0], t));
+  return [
+    `HEX: ${hex.toUpperCase()}`,
+    `RGB: rgb(${r}, ${g}, ${b})`,
+    `HSL: hsl(${hue}, ${Math.round(saturation * 100)}%, ${Math.round(light * 100)}%)`,
+    `HSV: ${hsv[0]}°, ${hsv[1]}%, ${hsv[2]}%`,
+    `CMYK: ${cmyk.join('%, ')}%`,
+    '',
+    `Contraste con texto blanco: ${grade(onWhite)}`,
+    `Contraste con texto negro: ${grade(onBlack)}`,
+    `Mejor texto encima: ${onWhite >= onBlack ? 'blanco' : 'negro'}`,
+    '',
+    `Complementario: ${toHex([255 - r, 255 - g, 255 - b])}`,
+    `Más claros: ${lighter.join('  ')}`,
+    `Más oscuros: ${darker.join('  ')}`,
+  ].join('\n');
 }
 
 function timestamp(input) {
@@ -234,7 +261,7 @@ async function qr({ text, v }) {
   return { blob: await encode(canvas, 'image/png'), name: 'codigo-qr.png' };
 }
 
-async function zipCreate({ files, progress }) {
+async function zipCreate({ files, v = {}, progress }) {
   const { default: JSZip } = await import('jszip');
   const zip = new JSZip();
   const seen = new Map();
@@ -243,8 +270,12 @@ async function zipCreate({ files, progress }) {
     seen.set(file.name, n + 1);
     zip.file(n ? file.name.replace(/(\.[^.]*)?$/, `-${n}$1`) : file.name, file);
   }
-  const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' }, ({ percent }) => progress(percent / 100));
-  return { blob, name: files.length === 1 ? `${base(files[0].name)}.zip` : 'archivos.zip' };
+  const level = Number(v.level ?? 6);
+  // Level 0 only stores: fast for photos and videos, which barely shrink anyway.
+  const options = level ? { compression: 'DEFLATE', compressionOptions: { level } } : { compression: 'STORE' };
+  const blob = await zip.generateAsync({ type: 'blob', ...options }, ({ percent }) => progress(percent / 100));
+  const name = v.name?.trim() ? v.name.trim().replace(/\.zip$/i, '') : files.length === 1 ? base(files[0].name) : 'archivos';
+  return { blob, name: `${name}.zip` };
 }
 
 /** Reads 7z, RAR, TAR, GZ and other formats with libarchive (WebAssembly, loaded only when needed). */
@@ -617,7 +648,25 @@ export default [
     desc: 'Convierte un archivo en una URL de datos (data URI).',
     files: { accept: '' },
     action: 'Convertir',
-    run: async ({ file }) => `data:${file.type || 'application/octet-stream'};base64,${toBase64(new Uint8Array(await file.arrayBuffer()))}`,
+    fields: [
+      {
+        key: 'form',
+        label: 'Resultado',
+        type: 'select',
+        value: 'data',
+        options: [
+          ['data', 'Data URL (data:…;base64,…), para HTML y CSS'],
+          ['plain', 'Solo el Base64'],
+          ['css', 'Regla CSS url(…)'],
+          ['img', 'Etiqueta <img>'],
+        ],
+      },
+    ],
+    run: async ({ file, v = {} }) => {
+      const b64 = toBase64(new Uint8Array(await file.arrayBuffer()));
+      const data = `data:${file.type || 'application/octet-stream'};base64,${b64}`;
+      return { plain: b64, css: `background-image: url("${data}");`, img: `<img src="${data}" alt="">` }[v.form] || data;
+    },
   }),
   util({
     id: 'zip-crear',
@@ -625,6 +674,21 @@ export default [
     desc: 'Comprime varios archivos en un ZIP.',
     files: { accept: '', multiple: true, preview: false },
     action: 'Comprimir',
+    fields: [
+      { key: 'name', label: 'Nombre del ZIP', placeholder: 'archivos' },
+      {
+        key: 'level',
+        label: 'Compresión',
+        type: 'select',
+        value: '6',
+        options: [
+          ['9', 'Máxima (más lenta)'],
+          ['6', 'Normal'],
+          ['1', 'Rápida'],
+          ['0', 'Sin comprimir (fotos y videos: casi no se reducen)'],
+        ],
+      },
+    ],
     run: zipCreate,
   }),
   util({

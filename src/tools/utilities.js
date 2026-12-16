@@ -126,9 +126,12 @@ export function csvRows(text, given) {
   return parseCsv(text.trim(), delimiter);
 }
 
+const SEPARATORS = { auto: undefined, comma: ',', semicolon: ';', tab: '\t' };
+
 function csvJson({ text, v }) {
+  const sep = SEPARATORS[v.sep];
   if (v.direction === 'csv') {
-    const [header, ...rows] = csvRows(text);
+    const [header, ...rows] = csvRows(text, sep);
     if (!header) throw new Error('El CSV está vacío.');
     return JSON.stringify(rows.map((r) => Object.fromEntries(header.map((key, i) => [key, r[i] ?? '']))), null, 2);
   }
@@ -143,9 +146,11 @@ function csvJson({ text, v }) {
   const header = [...new Set(list.flatMap(Object.keys))];
   const cell = (value) => {
     const s = value === null || value === undefined ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
-    return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    return s.includes(out) || /["\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  return [header, ...list.map((item) => header.map((key) => item[key]))].map((r) => r.map(cell).join(',')).join('\n');
+  // Semicolons open straight in a Spanish Excel, where the comma is the decimal mark.
+  const out = sep || ',';
+  return [header, ...list.map((item) => header.map((key) => item[key]))].map((r) => r.map(cell).join(out)).join('\n');
 }
 
 /* CSS */
@@ -178,6 +183,8 @@ function regex({ text, v }) {
   } catch (error) {
     throw new Error(`Expresión no válida: ${error.message}`);
   }
+  // With a replacement, the text comes back with every match replaced ($1, $2… are the groups).
+  if (v.mode === 'replace') return text.replace(re, v.replace ?? '');
   const matches = [];
   for (const m of text.matchAll(re)) {
     if (matches.length === MAX_MATCHES) break;
@@ -529,6 +536,18 @@ export default [
           ['json', 'JSON a CSV'],
         ],
       },
+      {
+        key: 'sep',
+        label: 'Separador del CSV',
+        type: 'select',
+        value: 'auto',
+        options: [
+          ['auto', 'Detectarlo (al leer) o coma (al escribir)'],
+          ['comma', 'Coma ( , )'],
+          ['semicolon', 'Punto y coma ( ; ), para Excel en español'],
+          ['tab', 'Tabulador'],
+        ],
+      },
     ],
     run: csvJson,
   },
@@ -543,6 +562,17 @@ export default [
     fields: [
       { key: 'pattern', label: 'Expresión', placeholder: '\\d+', value: '' },
       { key: 'flags', label: 'Modificadores', value: 'i', hint: 'i: sin distinguir mayúsculas, m: multilínea, s: el punto incluye saltos.' },
+      {
+        key: 'mode',
+        label: 'Qué hacer',
+        type: 'select',
+        value: 'find',
+        options: [
+          ['find', 'Ver las coincidencias'],
+          ['replace', 'Reemplazarlas'],
+        ],
+      },
+      { key: 'replace', label: 'Reemplazar por', placeholder: '$1', hint: '$1, $2… son los grupos entre paréntesis; $& es la coincidencia entera.', when: (v) => v.mode === 'replace' },
     ],
     run: regex,
   },
