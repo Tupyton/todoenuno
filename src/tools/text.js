@@ -35,10 +35,12 @@ function fromBase64(text) {
   }
 }
 
-async function hash(data, algorithm) {
+async function hash(data, algorithm, output = 'hex') {
   if (!crypto.subtle) throw new Error('El cálculo de hash requiere HTTPS o localhost.');
-  const digest = await crypto.subtle.digest(algorithm, data);
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const digest = new Uint8Array(await crypto.subtle.digest(algorithm, data));
+  if (output === 'base64') return toBase64(digest);
+  const hex = [...digest].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return output === 'HEX' ? hex.toUpperCase() : hex;
 }
 
 const words = (text) => text.match(/[\p{L}\p{N}]+/gu) || [];
@@ -53,6 +55,14 @@ const CASES = {
   camel: (t) => words(plain(t)).map((w, i) => (i ? capital(w) : w.toLowerCase())).join(''),
   snake: (t) => words(plain(t)).map((w) => w.toLowerCase()).join('_'),
   kebab: (t) => words(plain(t)).map((w) => w.toLowerCase()).join('-'),
+  pascal: (t) => words(plain(t)).map(capital).join(''),
+  constant: (t) => words(plain(t)).map((w) => w.toUpperCase()).join('_'),
+  invert: (t) => [...t].map((c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase())).join(''),
+  alternate: (t) => {
+    let i = 0;
+    return [...t].map((c) => (/\p{L}/u.test(c) ? (i++ % 2 ? c.toUpperCase() : c.toLowerCase()) : c)).join('');
+  },
+  plain: (t) => plain(t),
 };
 
 function count(text) {
@@ -64,30 +74,66 @@ function count(text) {
     `Líneas: ${text.split('\n').length}`,
     `Párrafos: ${text.split(/\n\s*\n/).filter((p) => p.trim()).length}`,
     `Lectura estimada: ${Math.max(1, Math.round(wordCount / 200))} min`,
+    `En voz alta: ${Math.max(1, Math.round(wordCount / 130))} min`,
+    `Frases: ${(text.match(/[^.!?…]+[.!?…]+/g) || []).length}`,
+    // The most used words of four letters or more ("de", "que"… say little about a text).
+    `Más repetidas: ${top(text)}`,
   ].join('\n');
+}
+
+function top(text) {
+  const tally = new Map();
+  for (const w of words(text.toLowerCase())) if ([...w].length >= 4) tally.set(w, (tally.get(w) || 0) + 1);
+  const list = [...tally].filter(([, n]) => n > 1).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  return list.length ? list.map(([w, n]) => `${w} (${n})`).join(', ') : '—';
 }
 
 function lines(text, v) {
   let list = text.split('\n');
   if (v.trim) list = list.map((line) => line.trim());
   if (v.noEmpty) list = list.filter((line) => line.trim());
-  if (v.unique) list = [...new Set(list)];
-  if (v.order === 'az' || v.order === 'za') list.sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
+  const key = (line) => (v.ignoreCase ? plain(line.toLowerCase()) : line);
+  if (v.unique) {
+    const seen = new Set();
+    list = list.filter((line) => !seen.has(key(line)) && seen.add(key(line)));
+  }
+  const compare = (a, b) => key(a).localeCompare(key(b), 'es', { numeric: true, sensitivity: v.ignoreCase ? 'base' : 'variant' });
+  if (v.order === 'az' || v.order === 'za') list.sort(compare);
+  if (v.order === 'number') list.sort((a, b) => (parseFloat(a.replace(',', '.')) || 0) - (parseFloat(b.replace(',', '.')) || 0));
+  if (v.order === 'length') list.sort((a, b) => [...a].length - [...b].length || compare(a, b));
+  if (v.order === 'shuffle') {
+    for (let i = list.length - 1; i > 0; i--) {
+      const j = randomInt(i + 1);
+      [list[i], list[j]] = [list[j], list[i]];
+    }
+  }
   if (v.order === 'za' || v.order === 'reverse') list.reverse();
-  return list.join('\n');
+  const width = String(list.length).length;
+  return list.map((line, i) => `${v.number ? `${String(i + 1).padStart(width, ' ')}. ` : ''}${v.prefix || ''}${line}${v.suffix || ''}`).join('\n');
 }
 
 function lorem(v) {
-  if (!(v.paragraphs >= 1 && v.paragraphs <= 100)) throw new Error('Los párrafos deben estar entre 1 y 100.');
+  if (!(v.paragraphs >= 1 && v.paragraphs <= 1000)) throw new Error('La cantidad debe estar entre 1 y 1000.');
+  if (v.unit === 'words') {
+    const list = Array.from({ length: v.paragraphs }, () => LOREM[randomInt(LOREM.length)]);
+    if (v.classic !== false) list.splice(0, 2, 'lorem', 'ipsum');
+    const text = list.slice(0, v.paragraphs).join(' ');
+    return `${capital(text.charAt(0))}${text.slice(1)}.`;
+  }
   const sentence = () => {
     const length = 6 + randomInt(10);
     const text = Array.from({ length }, () => LOREM[randomInt(LOREM.length)]).join(' ');
     return `${capital(text.charAt(0))}${text.slice(1)}.`;
   };
+  if (v.unit === 'sentences') {
+    const list = Array.from({ length: v.paragraphs }, sentence);
+    if (v.classic !== false) list[0] = 'Lorem ipsum dolor sit amet.';
+    return list.join(' ');
+  }
   return Array.from({ length: v.paragraphs }, (_, i) => {
     const body = Array.from({ length: 3 + randomInt(4) }, sentence).join(' ');
-    return i === 0 ? `Lorem ipsum dolor sit amet. ${body}` : body;
-  }).join('\n\n');
+    return i === 0 && v.classic !== false ? `Lorem ipsum dolor sit amet. ${body}` : body;
+  }).join(v.html ? '' : '\n\n');
 }
 
 function password(v) {
@@ -229,6 +275,17 @@ async function archiveExtract({ file, v, progress }) {
 }
 
 const algorithm = { key: 'algorithm', label: 'Algoritmo', type: 'select', value: 'SHA-256', options: ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512'] };
+const hashOutput = {
+  key: 'output',
+  label: 'Resultado en',
+  type: 'select',
+  value: 'hex',
+  options: [
+    ['hex', 'Hexadecimal (minúsculas)'],
+    ['HEX', 'Hexadecimal (MAYÚSCULAS)'],
+    ['base64', 'Base64'],
+  ],
+};
 const text = (tool) => ({ cat: 'texto', text: true, live: true, ...tool });
 const util = (tool) => ({ cat: 'utilidades', ...tool });
 
@@ -252,6 +309,11 @@ export default [
           ['camel', 'camelCase'],
           ['snake', 'snake_case'],
           ['kebab', 'kebab-case (slug)'],
+          ['pascal', 'PascalCase'],
+          ['constant', 'CONSTANTE_EN_MAYÚSCULAS'],
+          ['invert', 'iNVERTIR mAYÚSCULAS'],
+          ['alternate', 'aLtErNaR'],
+          ['plain', 'Quitar tildes'],
         ],
       },
     ],
@@ -271,12 +333,19 @@ export default [
           ['none', 'Sin ordenar'],
           ['az', 'A → Z'],
           ['za', 'Z → A'],
-          ['reverse', 'Invertir'],
+          ['number', 'Por número (de menor a mayor)'],
+          ['length', 'Por longitud (de corta a larga)'],
+          ['shuffle', 'Al azar'],
+          ['reverse', 'Invertir el orden'],
         ],
       },
       { key: 'unique', label: 'Quitar duplicados', type: 'checkbox', value: true },
       { key: 'noEmpty', label: 'Quitar líneas vacías', type: 'checkbox', value: true },
       { key: 'trim', label: 'Quitar espacios sobrantes', type: 'checkbox', value: true },
+      { key: 'ignoreCase', label: 'Sin distinguir mayúsculas ni tildes', type: 'checkbox', value: false },
+      { key: 'number', label: 'Numerar las líneas', type: 'checkbox', value: false },
+      { key: 'prefix', label: 'Añadir al inicio de cada línea', placeholder: '- ' },
+      { key: 'suffix', label: 'Añadir al final de cada línea', placeholder: ',' },
     ],
     run: ({ text: t, v }) => lines(t, v),
   }),
@@ -293,9 +362,11 @@ export default [
         options: [
           ['2', 'Sangría de 2 espacios'],
           ['4', 'Sangría de 4 espacios'],
+          ['tab', 'Sangría con tabulador'],
           ['0', 'Minificado'],
         ],
       },
+      { key: 'sort', label: 'Ordenar las claves A → Z', type: 'checkbox', value: false },
     ],
     run({ text: t, v }) {
       let data;
@@ -304,7 +375,13 @@ export default [
       } catch (error) {
         throw new Error(`JSON inválido: ${error.message}`);
       }
-      return JSON.stringify(data, null, Number(v.mode));
+      const sorted = (value) =>
+        Array.isArray(value)
+          ? value.map(sorted)
+          : value && typeof value === 'object'
+            ? Object.fromEntries(Object.keys(value).sort((a, b) => a.localeCompare(b)).map((k) => [k, sorted(value[k])]))
+            : value;
+      return JSON.stringify(v.sort ? sorted(data) : data, null, v.mode === 'tab' ? '\t' : Number(v.mode));
     },
   }),
   text({
@@ -322,8 +399,14 @@ export default [
           ['decode', 'Decodificar'],
         ],
       },
+      { key: 'urlSafe', label: 'Variante para URL (sin + / =)', type: 'checkbox', value: false, when: (v) => v.mode === 'encode' },
     ],
-    run: ({ text: t, v }) => (v.mode === 'encode' ? toBase64(new TextEncoder().encode(t)) : fromBase64(t)),
+    run: ({ text: t, v }) => {
+      if (v.mode !== 'encode') return fromBase64(t);
+      const encoded = toBase64(new TextEncoder().encode(t));
+      // The URL variant (RFC 4648): - and _ instead of + and /, without = at the end.
+      return v.urlSafe ? encoded.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') : encoded;
+    },
   }),
   text({
     id: 'texto-url',
@@ -340,9 +423,20 @@ export default [
           ['decode', 'Decodificar'],
         ],
       },
+      {
+        key: 'scope',
+        label: 'Qué es el texto',
+        type: 'select',
+        value: 'part',
+        options: [
+          ['part', 'Una parte (un parámetro, un nombre): lo codifica todo'],
+          ['full', 'Una dirección completa: deja / ? & = como están'],
+        ],
+        when: (v) => v.mode === 'encode',
+      },
     ],
     run({ text: t, v }) {
-      if (v.mode === 'encode') return encodeURIComponent(t);
+      if (v.mode === 'encode') return v.scope === 'full' ? encodeURI(t) : encodeURIComponent(t);
       try {
         return decodeURIComponent(t);
       } catch {
@@ -354,8 +448,8 @@ export default [
     id: 'texto-hash',
     name: 'Hash de texto',
     desc: 'Calcula SHA-1, SHA-256, SHA-384 o SHA-512.',
-    fields: [algorithm],
-    run: ({ text: t, v }) => hash(new TextEncoder().encode(t), v.algorithm),
+    fields: [algorithm, hashOutput],
+    run: ({ text: t, v }) => hash(new TextEncoder().encode(t), v.algorithm, v.output),
   }),
   {
     id: 'texto-lorem',
@@ -363,7 +457,21 @@ export default [
     desc: 'Genera texto de relleno.',
     cat: 'texto',
     action: 'Generar',
-    fields: [{ key: 'paragraphs', label: 'Párrafos', type: 'number', min: 1, max: 100, value: 3 }],
+    fields: [
+      { key: 'paragraphs', label: 'Cantidad', type: 'number', min: 1, max: 1000, value: 3 },
+      {
+        key: 'unit',
+        label: 'De',
+        type: 'select',
+        value: 'paragraphs',
+        options: [
+          ['paragraphs', 'Párrafos'],
+          ['sentences', 'Frases'],
+          ['words', 'Palabras'],
+        ],
+      },
+      { key: 'classic', label: 'Empezar por «Lorem ipsum»', type: 'checkbox', value: true },
+    ],
     run: ({ v }) => lorem(v),
   },
   util({
@@ -439,8 +547,14 @@ export default [
     desc: 'Verifica la integridad de un archivo con SHA.',
     files: { accept: '', preview: false },
     action: 'Calcular',
-    fields: [algorithm],
-    run: async ({ file, v }) => hash(await file.arrayBuffer(), v.algorithm),
+    fields: [algorithm, hashOutput, { key: 'expected', label: 'Comparar con (opcional)', placeholder: 'Pega el hash publicado', hint: 'Dice si coincide, para comprobar una descarga.' }],
+    run: async ({ file, v }) => {
+      const result = await hash(await file.arrayBuffer(), v.algorithm, v.output);
+      const expected = (v.expected || '').trim();
+      if (!expected) return result;
+      const same = v.output === 'base64' ? expected === result : expected.toLowerCase() === result.toLowerCase();
+      return `${result}\n\n${same ? '✓ Coincide con el hash que pegaste.' : '✗ NO coincide con el hash que pegaste.'}`;
+    },
   }),
   util({
     id: 'archivo-base64',
