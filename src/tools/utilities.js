@@ -210,7 +210,19 @@ function minifyCss({ text, v = {} }) {
 
 const MAX_MATCHES = 500;
 
-function regex({ text, v }) {
+// Ready-made searches of "Qué buscar", for people who do not write regular expressions.
+const REGEX_PRESETS = {
+  email: ['[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+', 'i'],
+  url: ['https?:\\/\\/[^\\s<>"]+', 'i'],
+  phone: ['(?:\\+\\d{1,3}[\\s-]?)?(?:\\(?\\d{2,4}\\)?[\\s-]?)?\\d{3}[\\s-]?\\d{3,4}', ''],
+  number: ['-?\\d+(?:[.,]\\d+)?', ''],
+  date: ['\\b(?:\\d{1,2}[/.-]\\d{1,2}[/.-]\\d{2,4}|\\d{4}-\\d{2}-\\d{2})\\b', ''],
+  // Not the @ of an email address: only at the start or after a space.
+  hashtag: ['(?<![\\w.])[#@][\\p{L}\\d_]+', 'u'],
+};
+
+function regex({ text, v: given }) {
+  const v = REGEX_PRESETS[given.preset] ? { ...given, pattern: REGEX_PRESETS[given.preset][0], flags: REGEX_PRESETS[given.preset][1] } : given;
   if (!v.pattern) throw new Error('Escribe una expresión regular.');
   let re;
   try {
@@ -227,7 +239,8 @@ function regex({ text, v }) {
     matches.push(`[${m.index}] ${JSON.stringify(m[0])}${groups}`);
   }
   if (!matches.length) return 'Sin coincidencias.';
-  return `${matches.length}${matches.length === MAX_MATCHES ? '+' : ''} coincidencias\n\n${matches.join('\n')}`;
+  const many = matches.length === MAX_MATCHES ? '+' : '';
+  return `${matches.length}${many} ${matches.length === 1 && !many ? 'coincidencia' : 'coincidencias'}\n\n${matches.join('\n')}`;
 }
 
 /* Units */
@@ -281,7 +294,30 @@ function renderUnits(root) {
 
 /* Percentages */
 
+/** One question at a time, in words, with its answer first and the working under it. */
 function percentages({ v }) {
+  const n = formatNumber;
+  const { pct, amount, gross, part, total, before, after } = v;
+  switch (v.ask) {
+    case 'of':
+      return `${n((pct / 100) * amount)}\n\nEl ${n(pct)} % de ${n(amount)} es ${n((pct / 100) * amount)}.`;
+    case 'add':
+      return `${n(amount * (1 + pct / 100))}\n\n${n(amount)} más el ${n(pct)} % (${n((pct / 100) * amount)}) da ${n(amount * (1 + pct / 100))}.`;
+    case 'sub':
+      return `${n(amount * (1 - pct / 100))}\n\n${n(amount)} menos el ${n(pct)} % (${n((pct / 100) * amount)}) da ${n(amount * (1 - pct / 100))}.`;
+    case 'what':
+      if (!total) throw new Error('El total no puede ser 0.');
+      return `${n((part / total) * 100)} %\n\n${n(part)} es el ${n((part / total) * 100)} % de ${n(total)}.`;
+    case 'change': {
+      if (!before) throw new Error('El valor de antes no puede ser 0.');
+      const change = ((after - before) / Math.abs(before)) * 100;
+      return `${change >= 0 ? '+' : '−'}${n(Math.abs(change))} %\n\nDe ${n(before)} a ${n(after)} ${change >= 0 ? 'subió' : 'bajó'} un ${n(Math.abs(change))} %.`;
+    }
+    case 'reverse':
+      return `${n(gross / (1 + pct / 100))}\n\nSi ${n(gross)} ya incluye un ${n(pct)} %, sin él son ${n(gross / (1 + pct / 100))} (el ${n(pct)} % eran ${n(gross - gross / (1 + pct / 100))}).`;
+    default:
+      break;
+  }
   const { a, b } = v;
   const lines = [
     `${formatNumber(a)}% de ${formatNumber(b)} = ${formatNumber((a / 100) * b)}`,
@@ -637,14 +673,29 @@ export default [
   },
   {
     id: 'texto-regex',
-    name: 'Probar expresión regular',
-    desc: 'Comprueba qué partes de un texto coinciden.',
+    name: 'Buscar y reemplazar (expresiones regulares)',
+    desc: 'Encuentra correos, enlaces, teléfonos o lo que quieras en un texto, y reemplázalos.',
     cat: 'texto',
     live: true,
     text: true,
     fields: [
-      { key: 'pattern', label: 'Expresión', placeholder: '\\d+', value: '' },
-      { key: 'flags', label: 'Modificadores', value: 'i', hint: 'i: sin distinguir mayúsculas, m: multilínea, s: el punto incluye saltos.' },
+      {
+        key: 'preset',
+        label: 'Qué buscar',
+        type: 'select',
+        value: 'custom',
+        options: [
+          ['email', 'Correos electrónicos'],
+          ['url', 'Enlaces (http…)'],
+          ['phone', 'Números de teléfono'],
+          ['number', 'Números'],
+          ['date', 'Fechas (10/11/2026, 2026-11-10)'],
+          ['hashtag', 'Hashtags y menciones (#… @…)'],
+          ['custom', 'Mi propia expresión regular'],
+        ],
+      },
+      { key: 'pattern', label: 'Expresión regular', placeholder: '\\d+', value: '', when: (v) => v.preset === 'custom' || !v.preset },
+      { key: 'flags', label: 'Modificadores', value: 'i', hint: 'i: sin distinguir mayúsculas, m: multilínea, s: el punto incluye saltos.', when: (v) => v.preset === 'custom' || !v.preset },
       {
         key: 'mode',
         label: 'Qué hacer',
@@ -667,8 +718,27 @@ export default [
     cat: 'utilidades',
     live: true,
     fields: [
-      { key: 'a', label: 'A', type: 'number', step: 'any', value: 15 },
-      { key: 'b', label: 'B', type: 'number', step: 'any', value: 200 },
+      {
+        key: 'ask',
+        label: 'Qué quieres saber',
+        type: 'select',
+        value: 'of',
+        options: [
+          ['of', 'El % de una cantidad'],
+          ['add', 'Sumar un % (aumento, IVA)'],
+          ['sub', 'Restar un % (descuento)'],
+          ['what', 'Qué % es una parte'],
+          ['change', 'Cuánto cambió en %'],
+          ['reverse', 'Quitar un % incluido (sin IVA)'],
+        ],
+      },
+      { key: 'pct', label: 'Porcentaje (%)', type: 'number', step: 'any', value: 15, when: (v) => ['of', 'add', 'sub', 'reverse'].includes(v.ask) },
+      { key: 'amount', label: 'Cantidad', type: 'number', step: 'any', value: 200, when: (v) => ['of', 'add', 'sub'].includes(v.ask) },
+      { key: 'gross', label: 'Precio con el % incluido', type: 'number', step: 'any', value: 200, when: (v) => v.ask === 'reverse' },
+      { key: 'part', label: 'Parte', type: 'number', step: 'any', value: 30, when: (v) => v.ask === 'what' },
+      { key: 'total', label: 'Total', type: 'number', step: 'any', value: 200, when: (v) => v.ask === 'what' },
+      { key: 'before', label: 'Antes', type: 'number', step: 'any', value: 200, when: (v) => v.ask === 'change' },
+      { key: 'after', label: 'Después', type: 'number', step: 'any', value: 230, when: (v) => v.ask === 'change' },
     ],
     run: percentages,
   },

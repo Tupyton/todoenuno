@@ -3,6 +3,7 @@ import { encode } from '../lib/image.js';
 import { eachPage, parseRanges, renderPage } from '../lib/pdf.js';
 import { fileZone, resultView } from '../tool-page.js';
 import { base, clamp, h } from '../ui.js';
+import { pagesInWords } from './pdf.js';
 import { csvRows } from './utilities.js';
 
 const xlsx = () => import('xlsx/dist/xlsx.mini.min.js').then((m) => m.default ?? m);
@@ -532,7 +533,7 @@ export default [
         when: (v) => v.mode === 'image',
       },
       { key: 'quality', label: 'Calidad de las páginas (%)', type: 'range', min: 40, max: 100, value: 85, when: (v) => v.mode === 'image' },
-      { key: 'pages', label: 'Páginas', placeholder: '1-3, 5', hint: 'Vacío = todas. Tócalas en la vista previa o escríbelas.', pick: true },
+      { key: 'pages', label: 'Páginas', placeholder: 'Por ejemplo: 1-3, 5', hint: 'Vacío = todas. Tócalas en la vista previa o escribe sus números separados por comas; 2-5 son las páginas 2 a 5.', pick: true, explain: (t) => pagesInWords(t, { empty: 'Vacío: todas las páginas.' }) },
     ],
     note: 'El modo de texto recupera los párrafos, no las tablas, columnas ni imágenes. Un PDF escaneado solo se puede convertir en modo idéntico.',
     action: 'Convertir a Word',
@@ -589,7 +590,7 @@ export default [
         when: (v) => v.mode === 'image',
       },
       { key: 'quality', label: 'Calidad de las páginas (%)', type: 'range', min: 40, max: 100, value: 85, when: (v) => v.mode === 'image' },
-      { key: 'pages', label: 'Páginas', placeholder: '1-3, 5', hint: 'Vacío = todas. Tócalas en la vista previa o escríbelas.', pick: true },
+      { key: 'pages', label: 'Páginas', placeholder: 'Por ejemplo: 1-3, 5', hint: 'Vacío = todas. Tócalas en la vista previa o escribe sus números separados por comas; 2-5 son las páginas 2 a 5.', pick: true, explain: (t) => pagesInWords(t, { empty: 'Vacío: todas las páginas.' }) },
     ],
     note: 'El modo de texto recupera títulos y párrafos, no las tablas ni las imágenes.',
     action: 'Convertir a HTML',

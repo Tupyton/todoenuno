@@ -38,7 +38,7 @@ export async function subset(src, indices) {
 /** Parses "1-3, 5, 9-7" into zero-based page indices, keeping the written order. */
 export function parseRanges(text, total) {
   const pages = [];
-  for (const part of text.split(',').map((s) => s.trim()).filter(Boolean)) {
+  for (const part of text.split(/[,;]/).map((s) => s.trim()).filter(Boolean)) {
     const match = part.match(/^(\d+)(?:\s*-\s*(\d+))?$/);
     if (!match) throw new Error(`Rango inválido: "${part}". Usa el formato 1-3, 5, 8-10.`);
     const from = Number(match[1]);

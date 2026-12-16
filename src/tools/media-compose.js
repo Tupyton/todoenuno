@@ -1,7 +1,7 @@
 import { execFFmpeg } from '../lib/ffmpeg.js';
 import { encode, makeCanvas } from '../lib/image.js';
 import { base, ext, h } from '../ui.js';
-import { FFMPEG_NOTE, audioCodec, audioFormat, bitrate, ffmpegTool, resizeFilter, time, x264 } from './media.js';
+import { FFMPEG_NOTE, TIME_HINT, audioCodec, audioFormat, bitrate, ffmpegTool, resizeFilter, time, timeInWords, x264 } from './media.js';
 
 const H264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p'];
 // The concat filter needs every audio stream in the same format.
@@ -346,8 +346,8 @@ export default [
           ['mono', 'Monoespaciada'],
         ],
       },
-      { key: 'start', group: 'Posición y tiempo', label: 'Mostrar desde', placeholder: '0:00', hint: 'Vacío = todo el video.' },
-      { key: 'end', group: 'Posición y tiempo', label: 'Mostrar hasta', placeholder: '0:10' },
+      { key: 'start', group: 'Posición y tiempo', label: 'Mostrar desde', placeholder: 'Por ejemplo: 0:05', hint: `Vacío = todo el video. ${TIME_HINT}`, explain: (t) => timeInWords(t, 'Vacío: se ve durante todo el video.', 'Aparece en') },
+      { key: 'end', group: 'Posición y tiempo', label: 'Mostrar hasta', placeholder: 'Por ejemplo: 0:10', explain: (t) => timeInWords(t, 'Vacío: hasta el final.', 'Desaparece en') },
     ],
     note: FFMPEG_NOTE,
     run: textOverVideo,
@@ -409,8 +409,8 @@ export default [
       },
       { key: 'size', label: 'Ancho (% del video)', type: 'range', min: 5, max: 100, value: 20 },
       { key: 'opacity', label: 'Opacidad (%)', type: 'range', min: 10, max: 100, step: 5, value: 100 },
-      { key: 'start', label: 'Mostrar desde', placeholder: '0:00', hint: 'Vacío = todo el video.' },
-      { key: 'end', label: 'Mostrar hasta', placeholder: '0:10' },
+      { key: 'start', label: 'Mostrar desde', placeholder: 'Por ejemplo: 0:05', hint: `Vacío = todo el video. ${TIME_HINT}`, explain: (t) => timeInWords(t, 'Vacío: se ve durante todo el video.', 'Aparece en') },
+      { key: 'end', label: 'Mostrar hasta', placeholder: 'Por ejemplo: 0:10', explain: (t) => timeInWords(t, 'Vacío: hasta el final.', 'Desaparece en') },
     ],
     note: `Elige el video y la imagen (un PNG con fondo transparente queda mejor para logos). ${FFMPEG_NOTE}`,
     run: imageOverVideo,

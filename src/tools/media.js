@@ -117,8 +117,32 @@ const bitrate = {
   // WAV and FLAC keep every sample: there is no bitrate to choose.
   when: (v) => !['wav', 'flac'].includes(v.format),
 };
-const startField = { key: 'start', label: 'Inicio', placeholder: '0:00', hint: 'Segundos o mm:ss. Vacío = desde el principio.' };
-const endField = { key: 'end', label: 'Fin', placeholder: '1:30', hint: 'Vacío = hasta el final.' };
+/** A time field's value in words: "1:30" → "1 min 30 s", or why it cannot be read. */
+function timeInWords(text, empty, lead) {
+  const t = String(text || '').trim();
+  if (!t) return empty;
+  if (!TIME.test(t)) return `No se entiende «${t}». Escribe los segundos (90) o minutos:segundos (1:30).`;
+  const total = t.split(':').reduce((sum, part) => sum * 60 + Number(part), 0);
+  const [hr, min, sec] = [Math.floor(total / 3600), Math.floor(total / 60) % 60, Math.round((total % 60) * 10) / 10];
+  const parts = [hr && `${hr} h`, min && `${min} min`, (sec || !(hr || min)) && `${String(sec).replace('.', ',')} s`].filter(Boolean);
+  return `${lead} ${parts.join(' ')}.`;
+}
+
+const TIME_HINT = 'Escribe los segundos (90) o minutos:segundos (1:30), o muévelo en la barra de abajo del reproductor.';
+const startField = {
+  key: 'start',
+  label: 'Desde',
+  placeholder: 'Por ejemplo: 0:15',
+  hint: TIME_HINT,
+  explain: (t) => timeInWords(t, 'Vacío: desde el principio.', 'Empieza en'),
+};
+const endField = {
+  key: 'end',
+  label: 'Hasta',
+  placeholder: 'Por ejemplo: 1:30',
+  hint: 'Vacío = hasta el final.',
+  explain: (t) => timeInWords(t, 'Vacío: hasta el final.', 'Termina en'),
+};
 
 /** atempo accepts 0.5–2 per instance, so larger changes are chained. */
 function atempo(factor) {
@@ -455,7 +479,7 @@ export default [
     action: 'Crear GIF',
     timeline: { start: 'start', length: 'duration' },
     fields: [
-      { ...startField, group: 'Fragmento', hint: 'Segundos o mm:ss.' },
+      { ...startField, group: 'Fragmento' },
       { key: 'duration', group: 'Fragmento', label: 'Duración (s)', type: 'number', min: 0.1, step: 0.1, value: 5 },
       { key: 'fps', group: 'Imagen', label: 'Fotogramas por segundo', type: 'number', min: 1, max: 30, value: 12 },
       { key: 'width', group: 'Imagen', label: 'Ancho (px)', type: 'number', min: 16, value: 480 },
@@ -551,7 +575,7 @@ export default [
     action: 'Capturar',
     timeline: { at: 'at' },
     fields: [
-      { key: 'at', label: 'Instante', value: '0', hint: 'Segundos o mm:ss, o elígelo en la barra de abajo del video.' },
+      { key: 'at', label: 'Momento del video', value: '0', hint: TIME_HINT, explain: (t) => timeInWords(t, 'Escribe un momento del video.', 'La foto se toma en') },
       {
         key: 'format',
         label: 'Formato',
@@ -786,4 +810,4 @@ export default [
 /** Graves, medios, agudos (dB) of the equalizer's styles. */
 const EQ_PRESETS = { bass: [8, 0, 1], voice: [-4, 4, 3], bright: [0, 1, 6], phone: [-6, 6, -6], radio: [-3, 5, -3], 'less-bass': [-8, 0, 0] };
 
-export { resizeFilter, ffmpegTool, FFMPEG_NOTE, time, range, x264, audioCodec, audioFormat, bitrate, startField, endField };
+export { timeInWords, TIME_HINT, resizeFilter, ffmpegTool, FFMPEG_NOTE, time, range, x264, audioCodec, audioFormat, bitrate, startField, endField };

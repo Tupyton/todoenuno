@@ -1701,3 +1701,26 @@ canvas.signature {
 .field-group.more > summary:hover {
   color: var(--text);
 }
+
+/* A field's value in plain words (fieldEl's `explain`). */
+.field output.explain {
+  display: block;
+  font-family: inherit;
+  padding: 6px 8px;
+  border-left: 3px solid var(--border-strong);
+  border-radius: 0 4px 4px 0;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.field output.explain:empty {
+  display: none;
+}
+
+.field output.explain.error {
+  border-left-color: var(--error);
+  color: var(--error);
+}

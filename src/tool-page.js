@@ -92,7 +92,7 @@ function pdfViewer() {
 /** Page numbers written as "1-3, 7, 5" (that order), as a list: [1, 2, 3, 7, 5]. */
 function pageList(text) {
   const list = [];
-  for (const part of String(text).split(',')) {
+  for (const part of String(text).split(/[,;]/)) {
     const m = part.trim().match(/^(\d+)(?:\s*-\s*(\d+))?$/);
     if (!m) continue;
     const [a, b] = [Number(m[1]), Number(m[2] ?? m[1])];
@@ -540,8 +540,12 @@ function fieldLayout(specs, els) {
   };
 }
 
+/**
+ * One option of a tool. `explain(value, values)`, when given, says in plain words what the value means
+ * ("Se crearán 3 archivos…") on a line under it, kept up to date as any option changes.
+ */
 export function fieldEl(field, values, onInput) {
-  const { key, label, type = 'text', value, options, hint, when, pick, group, more, ...attrs } = field;
+  const { key, label, type = 'text', value, options, hint, when, pick, group, more, explain, ...attrs } = field;
   const numeric = type === 'number' || type === 'range';
   const read = (input) => (type === 'checkbox' ? input.checked : numeric ? Number(input.value) : input.value);
 
@@ -567,13 +571,25 @@ export function fieldEl(field, values, onInput) {
     if (shown) shown.textContent = String(values[key]);
     onInput();
   });
-  return h(
+  const meaning = explain && h('output', { class: 'explain', 'aria-live': 'polite' });
+  const el = h(
     'label',
     { class: type === 'checkbox' ? 'field check' : 'field' },
     h('span', {}, label, shown && ' ', shown),
     input,
+    meaning,
     hint && h('small', {}, hint),
   );
+  if (meaning) {
+    el.explain = () => {
+      const text = explain(values[key], values) || '';
+      meaning.textContent = text;
+      // Text that could not be read is said in the error colour.
+      meaning.classList.toggle('error', text.startsWith('No se entiende'));
+    };
+    input.addEventListener('input', el.explain);
+  }
+  return el;
 }
 
 /** Whether `file` is one of the types an `accept` list ("image/*,.pdf") names. */
@@ -735,6 +751,7 @@ function buildTool(tool, root, store, saved) {
   function showFields() {
     (tool.fields || []).forEach((f, i) => {
       if (f.when) fields[i].hidden = !f.when(values);
+      fields[i].explain?.();
     });
     layout.update();
   }

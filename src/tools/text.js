@@ -536,7 +536,7 @@ export default [
     live: true,
     fields: [
       { key: 'size', group: 'Tamaño y formato', label: 'Tamaño (px)', type: 'number', min: 64, max: 2048, value: 512, when: (v) => v.format !== 'svg' },
-      { key: 'margin', group: 'Tamaño y formato', label: 'Margen (módulos)', type: 'number', min: 0, max: 10, value: 2 },
+      { key: 'margin', group: 'Tamaño y formato', label: 'Borde en blanco', type: 'number', min: 0, max: 10, value: 2, hint: 'En cuadritos del código. Los lectores necesitan al menos 2 para encontrarlo.' },
       {
         key: 'format', group: 'Tamaño y formato',
         label: 'Formato',
@@ -549,15 +549,16 @@ export default [
       },
       {
         key: 'level', group: 'Tamaño y formato',
-        label: 'Corrección de errores',
+        label: 'Resistencia a daños',
         type: 'select',
         value: 'M',
         options: [
-          ['L', 'Baja'],
-          ['M', 'Media'],
+          ['L', 'Baja (código más simple)'],
+          ['M', 'Media (normal)'],
           ['Q', 'Alta'],
-          ['H', 'Máxima'],
+          ['H', 'Máxima (para poner un logo encima)'],
         ],
+        hint: 'Más alta: se sigue leyendo aunque esté sucio, roto o tapado en parte, pero el código lleva más cuadritos.',
       },
       { key: 'dark', group: 'Colores', label: 'Color', type: 'color', value: '#000000' },
       { key: 'light', group: 'Colores', label: 'Fondo', type: 'color', value: '#ffffff' },
@@ -624,7 +625,7 @@ export default [
     name: 'Convertir fecha y timestamp',
     desc: 'Pasa entre timestamp Unix y fecha legible.',
     live: true,
-    fields: [{ key: 'input', label: 'Timestamp o fecha', placeholder: '1794268800 o 2026-11-10 14:30', hint: 'Vacío = ahora.' }],
+    fields: [{ key: 'input', label: 'Fecha o número Unix', placeholder: 'Por ejemplo: 2026-11-10 14:30 o 1794268800', hint: 'Vacío = ahora. El número Unix es como los programas guardan las fechas: segundos desde el 1 de enero de 1970.' }],
     run: ({ v }) => timestamp(v.input),
   }),
   util({

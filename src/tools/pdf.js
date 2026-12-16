@@ -7,8 +7,43 @@ import { base } from '../ui.js';
 const ONE = { accept: 'application/pdf,.pdf' };
 const MANY = { ...ONE, multiple: true };
 
-// `pick`: the PDF's thumbnails fill this field when tapped (tool-page.js).
-const pagesField = (label, hint) => ({ key: 'pages', label, placeholder: '1-3, 5, 8-10', hint, pick: true });
+const HOW = 'Tócalas en la vista previa o escribe sus números separados por comas. Un guion une varias seguidas: 2-5 son las páginas 2, 3, 4 y 5.';
+
+/** "y" before the last item: ["a", "b", "c"] → "a, b y c". */
+const listing = (items) => (items.length > 1 ? `${items.slice(0, -1).join(', ')} y ${items.at(-1)}` : items[0] || '');
+
+/**
+ * Pages written as "1-3, 5" said in words, or why they cannot be read. `files`: each part separated by
+ * commas is a file of its own (Dividir).
+ */
+export function pagesInWords(text, { files = false, empty = '' } = {}) {
+  const parts = String(text || '').split(/[,;]/).map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return empty;
+  const words = [];
+  let count = 0;
+  for (const part of parts) {
+    const m = part.match(/^(\d+)(?:\s*-\s*(\d+))?$/);
+    if (!m) return `No se entiende «${part}». Escribe solo números de página separados por comas; un guion une varias seguidas, por ejemplo 2-5.`;
+    const [a, b] = [Number(m[1]), Number(m[2] ?? m[1])];
+    count += Math.abs(b - a) + 1;
+    words.push(a === b ? `la página ${a}` : Math.abs(b - a) === 1 ? `las páginas ${a} y ${b}` : `las páginas ${a} a ${b}`);
+  }
+  if (files) {
+    if (parts.length === 1) return `Se creará 1 archivo con ${words[0]}.`;
+    return `Se crearán ${parts.length} archivos: ${listing(words.map((w, i) => `${i ? 'otro' : 'uno'} con ${w}`))}.`;
+  }
+  return `Elegiste ${listing(words)}: ${count} ${count === 1 ? 'página' : 'páginas'}${parts.length > 1 ? ', en ese orden' : ''}.`;
+}
+
+// `pick`: the PDF's thumbnails fill this field when tapped (tool-page.js); `explain` says the choice in words.
+const pagesField = (label, hint, empty = 'Vacío: todas las páginas.') => ({
+  key: 'pages',
+  label,
+  placeholder: 'Por ejemplo: 1-3, 5',
+  hint,
+  pick: true,
+  explain: (text) => pagesInWords(text, { empty }),
+});
 
 function hexToRgb(hex, rgb) {
   const n = parseInt(hex.slice(1), 16);
@@ -44,7 +79,7 @@ async function split({ file, v, progress }) {
       : v.mode === 'parts'
         ? Array.from({ length: parts }, (_, i) => all.slice(Math.round((i * total) / parts), Math.round(((i + 1) * total) / parts)))
         : v.pages.trim()
-          ? v.pages.split(',').filter((part) => part.trim()).map((part) => parseRanges(part, total))
+          ? v.pages.split(/[,;]/).filter((part) => part.trim()).map((part) => parseRanges(part, total))
           : all.map((i) => [i]);
   const results = [];
   for (const [i, group] of groups.entries()) {
@@ -136,6 +171,12 @@ async function pdfToImages({ file, v, progress }) {
   return results;
 }
 
+/** The number as it is written on a page: "Página 3 de 12", or the user's own text with {n} and {total}. */
+function numberText(v, n, total) {
+  const template = v.style && v.style !== 'custom' ? v.style : v.template || '{n}';
+  return template.replaceAll('{n}', n).replaceAll('{total}', total);
+}
+
 async function numberPages({ file, v }) {
   const { StandardFonts, rgb } = await pdfLib();
   const doc = await open(file);
@@ -147,7 +188,7 @@ async function numberPages({ file, v }) {
   pages.forEach((page, i) => {
     if (i < skip) return;
     const n = i - skip + v.start;
-    const text = v.template.replaceAll('{n}', n).replaceAll('{total}', counted + v.start - 1);
+    const text = numberText(v, n, counted + v.start - 1);
     const textWidth = font.widthOfTextAtSize(text, v.size);
     const { width, height } = page.getSize();
     const margin = (v.mm ?? 10) * MM;
@@ -263,9 +304,13 @@ export default [
           ['parts', 'En partes iguales'],
         ],
       },
-      { ...pagesField('Rangos (un archivo por cada uno)', 'Vacío = un archivo por página.'), when: (v) => v.mode === 'ranges' },
-      { key: 'every', label: 'Páginas por archivo', type: 'number', min: 1, value: 2, when: (v) => v.mode === 'every' },
-      { key: 'parts', label: 'Número de partes', type: 'number', min: 2, value: 2, when: (v) => v.mode === 'parts' },
+      {
+        ...pagesField('Qué páginas van en cada archivo', 'Separa los archivos con comas: «1-3, 4-6» crea dos archivos, uno con las páginas 1 a 3 y otro con las 4 a 6.'),
+        explain: (text) => pagesInWords(text, { files: true, empty: 'Vacío: un archivo por cada página.' }),
+        when: (v) => v.mode === 'ranges',
+      },
+      { key: 'every', label: 'Páginas por archivo', type: 'number', min: 1, value: 2, when: (v) => v.mode === 'every', explain: (n) => (n > 0 ? `Cada archivo tendrá ${n} ${n === 1 ? 'página' : 'páginas'}: las 1 a ${n}, las ${n + 1} a ${n * 2}… El último lleva las que sobren.` : '') },
+      { key: 'parts', label: 'En cuántos archivos', type: 'number', min: 2, value: 2, when: (v) => v.mode === 'parts', explain: (n) => (n > 1 ? `Se crearán ${n} archivos con casi las mismas páginas cada uno.` : '') },
     ],
     note: 'Antes de guardar ves cada PDF y puedes cambiarle el nombre.',
     run: split,
@@ -275,7 +320,7 @@ export default [
     name: 'Extraer y ordenar páginas',
     desc: 'Crea un PDF con las páginas que elijas, en ese orden.',
     action: 'Extraer',
-    fields: [pagesField('Páginas', 'Tócalas en la vista previa o escríbelas. El orden es el orden final: 3, 1, 2 reordena.')],
+    fields: [pagesField('Páginas que quieres en el PDF nuevo', `${HOW} Quedan en el orden en que las escribes: «3, 1, 2» pone la 3 primero.`, '')],
     run: extract,
   }),
   pdf({
@@ -283,7 +328,7 @@ export default [
     name: 'Eliminar páginas',
     desc: 'Quita páginas de un PDF.',
     action: 'Eliminar',
-    fields: [pagesField('Páginas a eliminar', 'Tócalas en la vista previa o escríbelas.')],
+    fields: [{ ...pagesField('Páginas que quieres quitar', HOW, ''), explain: (text) => pagesInWords(text).replace('Elegiste', 'Se quitarán').replace(', en ese orden', '') }],
     run: remove,
   }),
   pdf({
@@ -303,7 +348,7 @@ export default [
           ['270', '90° a la izquierda'],
         ],
       },
-      pagesField('Páginas', 'Vacío = todas. Tócalas en la vista previa o escríbelas.'),
+      pagesField('Páginas', `Vacío = todas. ${HOW}`),
     ],
     run: rotate,
   }),
@@ -377,7 +422,7 @@ export default [
           ['4.1667', 'Imprenta (300 ppp)'],
         ],
       },
-      pagesField('Páginas', 'Vacío = todas. Tócalas en la vista previa o escríbelas.'),
+      pagesField('Páginas', `Vacío = todas. ${HOW}`),
     ],
     run: pdfToImages,
   }),
@@ -431,7 +476,30 @@ export default [
     desc: 'Añade el número de página arriba o abajo, con el formato que quieras.',
     action: 'Numerar',
     fields: [
-      { key: 'template', group: 'Texto', label: 'Texto', value: '{n} / {total}', hint: '{n} = página, {total} = última. Por ejemplo: Página {n} de {total}.' },
+      {
+        key: 'style',
+        group: 'Texto',
+        label: 'Cómo se escribe el número',
+        type: 'select',
+        value: '{n} / {total}',
+        options: [
+          ['{n}', '3'],
+          ['{n} / {total}', '3 / 12'],
+          ['Página {n}', 'Página 3'],
+          ['Página {n} de {total}', 'Página 3 de 12'],
+          ['- {n} -', '- 3 -'],
+          ['custom', 'Otro texto…'],
+        ],
+        explain: (_, v) => `Así se verá, por ejemplo en la tercera página numerada: «${numberText(v, 3, 12)}».`,
+      },
+      {
+        key: 'template',
+        group: 'Texto',
+        label: 'Tu texto',
+        value: 'Hoja {n} de {total}',
+        hint: 'Escribe {n} donde va el número de la página y {total} donde va el número de la última.',
+        when: (v) => v.style === 'custom',
+      },
       {
         key: 'vertical', group: 'Posición',
         label: 'Arriba o abajo',
@@ -454,8 +522,16 @@ export default [
           ['outer', 'Exterior (como un libro)'],
         ],
       },
-      { key: 'start', group: 'Texto', label: 'Primer número', type: 'number', value: 1 },
-      { key: 'skip', group: 'Texto', label: 'Páginas sin número al inicio', type: 'number', min: 0, value: 0, hint: 'Por ejemplo 1 para no numerar la portada.' },
+      { key: 'start', group: 'Texto', label: 'Empezar a contar desde', type: 'number', value: 1, hint: 'Normalmente 1. Pon otro si el documento continúa otro, por ejemplo 25.' },
+      {
+        key: 'skip',
+        group: 'Texto',
+        label: 'Páginas del principio sin número',
+        type: 'number',
+        min: 0,
+        value: 0,
+        explain: (n) => (n > 0 ? `Las primeras ${n === 1 ? 'página queda' : `${n} páginas quedan`} sin número (una portada, un índice); la siguiente lleva el primer número.` : 'Todas las páginas llevan número.'),
+      },
       { key: 'size', group: 'Aspecto', label: 'Tamaño de letra (pt)', type: 'number', min: 4, value: 10 },
       { key: 'mm', group: 'Posición', label: 'Distancia al borde (mm)', type: 'number', min: 2, max: 40, value: 10 },
       { key: 'color', group: 'Aspecto', label: 'Color', type: 'color', value: '#333333' },
@@ -485,7 +561,7 @@ export default [
       { key: 'opacity', group: 'Aspecto', label: 'Opacidad (%)', type: 'range', min: 5, max: 100, value: 25 },
       { key: 'color', group: 'Aspecto', label: 'Color', type: 'color', value: '#ff0000' },
       { key: 'bold', group: 'Aspecto', label: 'Negrita', type: 'checkbox', value: true },
-      pagesField('Páginas', 'Vacío = todas.'),
+      pagesField('Páginas', `Vacío = todas. ${HOW}`),
     ],
     run: watermark,
   }),
