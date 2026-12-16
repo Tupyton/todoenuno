@@ -137,11 +137,13 @@ function lorem(v) {
 }
 
 function password(v) {
+  // Without the characters that are easy to mix up when reading or typing: 0 O o, 1 l I, 5 S…
+  const clear = (set) => (v.similar ? set.replace(/[0Oo1lI5S2Z|`'";:,.]/g, '') : set);
   const sets = [
-    v.lower && 'abcdefghijklmnopqrstuvwxyz',
-    v.upper && 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-    v.digits && '0123456789',
-    v.symbols && '!@#$%^&*()-_=+[]{};:,.?',
+    v.lower && clear('abcdefghijklmnopqrstuvwxyz'),
+    v.upper && clear('ABCDEFGHIJKLMNOPQRSTUVWXYZ'),
+    v.digits && clear('0123456789'),
+    v.symbols && clear('!@#$%^&*()-_=+[]{};:,.?'),
   ].filter(Boolean);
   if (!sets.length) throw new Error('Marca al menos un tipo de carácter.');
   if (!(v.length >= sets.length && v.length <= 256)) throw new Error(`La longitud debe estar entre ${sets.length} y 256.`);
@@ -157,7 +159,27 @@ function password(v) {
     }
     return chars.join('');
   };
-  return Array.from({ length: v.count }, one).join('\n');
+  const bits = Math.round(v.length * Math.log2(all.length));
+  const strength = bits >= 100 ? 'muy fuerte' : bits >= 75 ? 'fuerte' : bits >= 50 ? 'aceptable' : 'débil';
+  return `${Array.from({ length: v.count }, one).join('\n')}\n\nFuerza: ${strength} (${bits} bits de entropía).`;
+}
+
+/**
+ * UUID v7: the time in milliseconds first, so they sort by creation date (good as database keys), then
+ * random bits; v4: all random.
+ */
+function uuid(version) {
+  if (version !== '7') return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  let ms = Date.now();
+  for (let i = 5; i >= 0; i--) {
+    bytes[i] = ms % 256;
+    ms = Math.floor(ms / 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x70;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 function color(hex) {
@@ -199,12 +221,13 @@ async function qr({ text, v }) {
   const { default: QRCode } = await import('qrcode');
   let canvas;
   try {
-    canvas = await QRCode.toCanvas(text, {
-      width: v.size,
-      margin: 2,
-      errorCorrectionLevel: v.level,
-      color: { dark: v.dark, light: v.light },
-    });
+    const options = { width: v.size, margin: v.margin ?? 2, errorCorrectionLevel: v.level, color: { dark: v.dark, light: v.light } };
+    // SVG stays sharp at any size, for print.
+    if (v.format === 'svg') {
+      const svg = await QRCode.toString(text, { ...options, type: 'svg' });
+      return { blob: new Blob([svg], { type: 'image/svg+xml' }), name: 'codigo-qr.svg' };
+    }
+    canvas = await QRCode.toCanvas(text, options);
   } catch (error) {
     throw new Error(/too big/i.test(error.message) ? 'El texto es demasiado largo para un código QR.' : error.message);
   }
@@ -481,7 +504,18 @@ export default [
     text: { placeholder: 'https://ejemplo.com' },
     live: true,
     fields: [
-      { key: 'size', label: 'Tamaño (px)', type: 'number', min: 64, max: 2048, value: 512 },
+      { key: 'size', label: 'Tamaño (px)', type: 'number', min: 64, max: 2048, value: 512, when: (v) => v.format !== 'svg' },
+      { key: 'margin', label: 'Margen (módulos)', type: 'number', min: 0, max: 10, value: 2 },
+      {
+        key: 'format',
+        label: 'Formato',
+        type: 'select',
+        value: 'png',
+        options: [
+          ['png', 'PNG'],
+          ['svg', 'SVG (nítido a cualquier tamaño, para imprimir)'],
+        ],
+      },
       {
         key: 'level',
         label: 'Corrección de errores',
@@ -511,18 +545,39 @@ export default [
       { key: 'upper', label: 'Mayúsculas', type: 'checkbox', value: true },
       { key: 'digits', label: 'Números', type: 'checkbox', value: true },
       { key: 'symbols', label: 'Símbolos', type: 'checkbox', value: true },
+      { key: 'similar', label: 'Evitar caracteres parecidos (0 y O, 1 y l…)', type: 'checkbox', value: false },
     ],
     run: ({ v }) => password(v),
   }),
   util({
     id: 'uuid',
     name: 'Generar UUID',
-    desc: 'Identificadores únicos UUID v4.',
+    desc: 'Identificadores únicos UUID v4 o v7, en el formato que necesites.',
     action: 'Generar',
-    fields: [{ key: 'count', label: 'Cantidad', type: 'number', min: 1, max: 1000, value: 5 }],
+    fields: [
+      { key: 'count', label: 'Cantidad', type: 'number', min: 1, max: 1000, value: 5 },
+      {
+        key: 'version',
+        label: 'Versión',
+        type: 'select',
+        value: '4',
+        options: [
+          ['4', 'v4 (aleatorio)'],
+          ['7', 'v7 (ordenable por fecha, para bases de datos)'],
+        ],
+      },
+      { key: 'upper', label: 'En mayúsculas', type: 'checkbox', value: false },
+      { key: 'noHyphens', label: 'Sin guiones', type: 'checkbox', value: false },
+      { key: 'braces', label: 'Entre llaves { }', type: 'checkbox', value: false },
+    ],
     run({ v }) {
       if (!(v.count >= 1 && v.count <= 1000)) throw new Error('La cantidad debe estar entre 1 y 1000.');
-      return Array.from({ length: v.count }, () => crypto.randomUUID()).join('\n');
+      return Array.from({ length: v.count }, () => {
+        let id = uuid(v.version);
+        if (v.noHyphens) id = id.replaceAll('-', '');
+        if (v.upper) id = id.toUpperCase();
+        return v.braces ? `{${id}}` : id;
+      }).join('\n');
     },
   }),
   util({
