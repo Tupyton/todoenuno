@@ -26,6 +26,41 @@ const x264 = (crf = 23, filter) => [
   '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(crf), '-pix_fmt', 'yuv420p',
 ];
 
+/**
+ * Scale so the short side is at most `p` pixels (720 = "720p", for horizontal and vertical videos alike),
+ * never enlarging.
+ */
+const shortSide = (p) => `scale=w='if(gte(iw,ih),-2,min(${p},iw))':h='if(gte(iw,ih),min(${p},ih),-2)'`;
+
+/** Quality levels of "Convertir video": x264 CRF, VP8 bitrate, MPEG-4 quantiser. */
+const QUALITY = { high: [20, '2.5M', 3], medium: [23, '1M', 5], low: [28, '500k', 8] };
+
+/** FFmpeg arguments to convert into `format` at a quality level, at most `p` short side, with or without sound. */
+function videoArgs(format, { quality = 'medium', p = '', audio = true } = {}) {
+  const [crf, vp8, q] = QUALITY[quality] || QUALITY.medium;
+  const scale = p ? shortSide(p) : null;
+  const sound = (codec) => (audio ? ['-c:a', codec] : ['-an']);
+  if (format === 'webm') return [...(scale ? ['-vf', scale] : []), '-c:v', 'libvpx', '-b:v', vp8, ...sound('libvorbis')];
+  if (format === 'avi') return [...(scale ? ['-vf', scale] : []), '-c:v', 'mpeg4', '-q:v', String(q), ...sound('libmp3lame')];
+  return [...x264(crf, scale), ...sound('aac'), ...(format === 'mp4' || format === 'mov' ? ['-movflags', '+faststart'] : [])];
+}
+
+/** Length in seconds of a video or audio file, read by the browser; null when it cannot tell. */
+function duration(file) {
+  return new Promise((resolve) => {
+    const media = document.createElement('video');
+    const url = URL.createObjectURL(file);
+    const done = (value) => {
+      URL.revokeObjectURL(url);
+      resolve(value);
+    };
+    media.preload = 'metadata';
+    media.onloadedmetadata = () => done(Number.isFinite(media.duration) && media.duration > 0 ? media.duration : null);
+    media.onerror = () => done(null);
+    media.src = url;
+  });
+}
+
 const VIDEO_CODECS = {
   mp4: [...x264(), '-c:a', 'aac', '-movflags', '+faststart'],
   mkv: [...x264(), '-c:a', 'aac'],
@@ -51,7 +86,23 @@ const audioFormat = {
     ['flac', 'FLAC'],
   ],
 };
-const bitrate = { key: 'kbps', label: 'Bitrate (kbps)', type: 'select', value: '192', options: ['96', '128', '192', '256', '320'], hint: 'No aplica a WAV ni FLAC.' };
+const bitrate = {
+  key: 'kbps',
+  label: 'Calidad (kbps)',
+  type: 'select',
+  value: '192',
+  options: [
+    ['64', '64 (voz, pesa muy poco)'],
+    ['96', '96'],
+    ['128', '128'],
+    ['160', '160'],
+    ['192', '192'],
+    ['256', '256'],
+    ['320', '320 (máxima)'],
+  ],
+  // WAV and FLAC keep every sample: there is no bitrate to choose.
+  when: (v) => !['wav', 'flac'].includes(v.format),
+};
 const startField = { key: 'start', label: 'Inicio', placeholder: '0:00', hint: 'Segundos o mm:ss. Vacío = desde el principio.' };
 const endField = { key: 'end', label: 'Fin', placeholder: '1:30', hint: 'Vacío = hasta el final.' };
 
@@ -115,7 +166,7 @@ const ffmpegTool = ({ build, ...tool }) => ({
   files: { accept: tool.cat === 'audio' ? 'audio/*,video/*,.opus' : 'video/*' },
   note: FFMPEG_NOTE,
   ...tool,
-  run: ({ file, v, progress }) => runFFmpeg({ file, progress, suffix: tool.id.split('-').pop(), ...build(v, file) }),
+  run: async ({ file, v, progress }) => runFFmpeg({ file, progress, suffix: tool.id.split('-').pop(), ...(await build(v, file)) }),
 });
 
 /**
@@ -260,20 +311,56 @@ export default [
           ['avi', 'AVI (MPEG-4)'],
         ],
       },
+      {
+        key: 'quality',
+        label: 'Calidad',
+        type: 'select',
+        value: 'medium',
+        options: [
+          ['high', 'Alta (pesa más)'],
+          ['medium', 'Media'],
+          ['low', 'Baja (pesa poco)'],
+        ],
+      },
+      {
+        key: 'p',
+        label: 'Resolución máxima',
+        type: 'select',
+        value: '',
+        options: [
+          ['', 'La original'],
+          ['2160', '4K (2160p)'],
+          ['1080', '1080p'],
+          ['720', '720p'],
+          ['480', '480p'],
+        ],
+      },
+      { key: 'audio', label: 'Conservar el audio', type: 'checkbox', value: true },
     ],
-    build: (v) => ({ args: VIDEO_CODECS[v.format], outExt: v.format }),
+    build: (v) => ({ args: videoArgs(v.format, { quality: v.quality, p: v.p, audio: v.audio !== false }), outExt: v.format }),
   }),
   ffmpegTool({
     id: 'video-comprimir',
     name: 'Comprimir video',
-    desc: 'Reduce el peso bajando calidad y resolución.',
+    desc: 'Reduce el peso por calidad o hasta un tamaño en MB (para WhatsApp, correo…).',
     cat: 'video',
     action: 'Comprimir',
     fields: [
-      { key: 'crf', label: 'Compresión (CRF)', type: 'range', min: 18, max: 40, value: 28, hint: 'Más alto = menos peso y menos calidad.' },
+      {
+        key: 'mode',
+        label: 'Cómo comprimir',
+        type: 'select',
+        value: 'quality',
+        options: [
+          ['quality', 'Elegir la compresión'],
+          ['size', 'Que pese como máximo…'],
+        ],
+      },
+      { key: 'crf', label: 'Compresión (CRF)', type: 'range', min: 18, max: 40, value: 28, hint: 'Más alto = menos peso y menos calidad. 23 se ve casi igual.', when: (v) => v.mode !== 'size' },
+      { key: 'mb', label: 'Peso máximo (MB)', type: 'number', min: 1, step: 'any', value: 16, hint: 'WhatsApp: 16 MB para enviarlo como video. Correo: unos 25 MB.', when: (v) => v.mode === 'size' },
       {
         key: 'height',
-        label: 'Resolución',
+        label: 'Resolución máxima',
         type: 'select',
         value: '',
         options: [
@@ -284,11 +371,35 @@ export default [
           ['360', '360p'],
         ],
       },
+      {
+        key: 'abr',
+        label: 'Audio',
+        type: 'select',
+        value: '128',
+        options: [
+          ['160', '160 kbps'],
+          ['128', '128 kbps'],
+          ['96', '96 kbps'],
+          ['64', '64 kbps (voz)'],
+          ['none', 'Sin audio'],
+        ],
+      },
     ],
-    build: (v) => ({
-      args: [...x264(v.crf, v.height && `scale=-2:${v.height}`), '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart'],
-      outExt: 'mp4',
-    }),
+    async build(v, file) {
+      const audio = v.abr === 'none' ? ['-an'] : ['-c:a', 'aac', '-b:a', `${v.abr || 128}k`];
+      const scale = v.height && shortSide(v.height);
+      if (v.mode !== 'size') return { args: [...x264(v.crf, scale), ...audio, '-movflags', '+faststart'], outExt: 'mp4' };
+      if (!(v.mb > 0)) throw new Error('Indica el peso máximo en MB.');
+      const seconds = await duration(file);
+      if (!seconds) throw new Error('No se pudo leer la duración del video para calcular la compresión.');
+      // The whole budget in kilobits, minus the sound and an 8 % margin for the container and rate control.
+      const total = (v.mb * 8192 * 0.92) / seconds;
+      const video = Math.floor(total - (v.abr === 'none' ? 0 : Number(v.abr || 128)));
+      if (video < 80) throw new Error(`Para ${v.mb} MB el video quedaría demasiado comprimido. Prueba con más MB, menos audio o recórtalo antes.`);
+      const rate = ['-b:v', `${video}k`, '-maxrate', `${Math.round(video * 1.2)}k`, '-bufsize', `${video * 2}k`];
+      const args = x264(23, scale).filter((a, i, all) => a !== '-crf' && all[i - 1] !== '-crf');
+      return { args: [...args, ...rate, ...audio, '-movflags', '+faststart'], outExt: 'mp4' };
+    },
   }),
   ffmpegTool({
     id: 'video-audio',
@@ -319,13 +430,30 @@ export default [
       { key: 'duration', label: 'Duración (s)', type: 'number', min: 0.1, step: 0.1, value: 5 },
       { key: 'fps', label: 'Fotogramas por segundo', type: 'number', min: 1, max: 30, value: 12 },
       { key: 'width', label: 'Ancho (px)', type: 'number', min: 16, value: 480 },
+      {
+        key: 'loop',
+        label: 'Repetición',
+        type: 'select',
+        value: '0',
+        options: [
+          ['0', 'Sin fin'],
+          ['-1', 'Una sola vez'],
+          ['2', '3 veces'],
+        ],
+      },
+      { key: 'speed', label: 'Velocidad', type: 'select', value: '1', options: [['0.5', '0,5×'], ['1', 'Normal'], ['1.5', '1,5×'], ['2', '2×']] },
     ],
     build(v) {
       if (!(v.duration > 0) || !(v.fps > 0) || !(v.width > 0)) throw new Error('Duración, fotogramas y ancho deben ser mayores que cero.');
       const start = time(v.start, 'El inicio');
       return {
         pre: [...(start ? ['-ss', start] : []), '-t', String(v.duration)],
-        args: ['-vf', `fps=${v.fps},scale=${v.width}:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse`],
+        args: [
+          '-vf',
+          `setpts=PTS/${Number(v.speed) || 1},fps=${v.fps},scale=${v.width}:-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse`,
+          '-loop',
+          String(v.loop ?? 0),
+        ],
         outExt: 'gif',
       };
     },
@@ -336,10 +464,31 @@ export default [
     desc: 'Acelera o ralentiza video y audio.',
     cat: 'video',
     action: 'Aplicar',
-    fields: [{ key: 'speed', label: 'Velocidad', type: 'number', min: 0.25, max: 4, step: 0.05, value: 2, hint: 'Entre 0.25 y 4. 2 = el doble de rápido.' }],
+    fields: [
+      {
+        key: 'preset',
+        label: 'Velocidad',
+        type: 'select',
+        value: '2',
+        options: [
+          ['0.25', '0,25× (cámara muy lenta)'],
+          ['0.5', '0,5× (cámara lenta)'],
+          ['0.75', '0,75×'],
+          ['1.25', '1,25×'],
+          ['1.5', '1,5×'],
+          ['2', '2× (el doble de rápido)'],
+          ['3', '3×'],
+          ['4', '4× (timelapse)'],
+          ['custom', 'Otra…'],
+        ],
+      },
+      { key: 'speed', label: 'Velocidad exacta', type: 'number', min: 0.25, max: 4, step: 0.05, value: 2, hint: 'Entre 0.25 y 4.', when: (v) => v.preset === 'custom' },
+      { key: 'mute', label: 'Quitar el audio', type: 'checkbox', value: false },
+    ],
     build(v) {
-      const speed = speedFactor(v);
-      return { args: [...x264(23, `setpts=PTS/${speed}`), '-filter:a', atempo(speed), '-c:a', 'aac'], outExt: 'mp4' };
+      const speed = speedFactor(v.preset && v.preset !== 'custom' ? { speed: Number(v.preset) } : v);
+      const sound = v.mute ? ['-an'] : ['-filter:a', atempo(speed), '-c:a', 'aac'];
+      return { args: [...x264(23, `setpts=PTS/${speed}`), ...sound, '-movflags', '+faststart'], outExt: 'mp4' };
     },
   }),
   ffmpegTool({
@@ -372,8 +521,25 @@ export default [
     cat: 'video',
     action: 'Capturar',
     timeline: { at: 'at' },
-    fields: [{ key: 'at', label: 'Instante', value: '0', hint: 'Segundos o mm:ss.' }],
-    build: (v) => ({ pre: ['-ss', time(v.at, 'El instante', true)], args: ['-frames:v', '1'], outExt: 'png' }),
+    fields: [
+      { key: 'at', label: 'Instante', value: '0', hint: 'Segundos o mm:ss, o elígelo en la barra de abajo del video.' },
+      {
+        key: 'format',
+        label: 'Formato',
+        type: 'select',
+        value: 'png',
+        options: [
+          ['png', 'PNG (sin pérdida)'],
+          ['jpg', 'JPG (pesa menos)'],
+          ['webp', 'WebP (pesa menos)'],
+        ],
+      },
+    ],
+    build: (v) => ({
+      pre: ['-ss', time(v.at, 'El instante', true)],
+      args: ['-frames:v', '1', ...(v.format === 'jpg' ? ['-q:v', '2'] : v.format === 'webp' ? ['-c:v', 'libwebp', '-quality', '90'] : [])],
+      outExt: ['jpg', 'webp'].includes(v.format) ? v.format : 'png',
+    }),
   }),
   ffmpegTool({
     id: 'video-bucle',

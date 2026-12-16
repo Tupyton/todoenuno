@@ -1650,3 +1650,10 @@ canvas.signature {
   gap: 8px;
   margin-top: 10px;
 }
+
+.media-facts {
+  margin: 6px 0 0;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}

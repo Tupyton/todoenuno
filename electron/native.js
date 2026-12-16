@@ -18,7 +18,7 @@ const AUDIO = {
   flac: ['-c:a', 'flac'],
   opus: ['-c:a', 'libopus'],
 };
-const KBPS = new Set(['96', '128', '192', '256', '320']);
+const KBPS = new Set(['64', '96', '128', '160', '192', '256', '320']);
 
 /** The passes of a job, each a list of FFmpeg arguments, or an error message for bad settings. */
 function ffmpegJob(params, input) {
@@ -203,7 +203,8 @@ function findGpu(ffmpeg) {
 /** The same command with x264 swapped for the graphics card encoder, or null when it has no x264 video. */
 function withGpu(args, [, settings, pixelFormat]) {
   const at = args.findIndex((arg, i) => arg === 'libx264' && args[i - 1] === '-c:v');
-  if (at < 0) return null;
+  // A bitrate aims at a file size, which the cards' constant-quality settings would not keep.
+  if (at < 0 || args.includes('-b:v')) return null;
   const crfAt = args.indexOf('-crf');
   const crf = crfAt >= 0 ? args[crfAt + 1] : '23';
   const out = [];

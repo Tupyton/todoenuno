@@ -195,9 +195,21 @@ function pdfPreview(blob, pick) {
 
 function mediaEl(type, url) {
   if (type.startsWith('image/')) return h('img', { src: url, alt: 'Vista previa' });
-  if (type.startsWith('video/')) return h('video', { src: url, controls: true });
-  if (type.startsWith('audio/')) return h('audio', { src: url, controls: true });
+  if (type.startsWith('video/')) return h('video', { src: url, controls: true, preload: 'metadata' });
+  if (type.startsWith('audio/')) return h('audio', { src: url, controls: true, preload: 'metadata' });
   return null;
+}
+
+/** "1920 × 1080 · 2:05 · 24.1 MB" under a video or audio preview, once the browser has read it. */
+function mediaFacts(media, file) {
+  const line = h('p', { class: 'muted media-facts' }, formatBytes(file.size));
+  media.addEventListener('loadedmetadata', () => {
+    const d = media.duration;
+    const time = Number.isFinite(d) ? `${Math.floor(d / 60)}:${String(Math.round(d % 60)).padStart(2, '0')}` : null;
+    const size = media.videoWidth ? `${media.videoWidth} × ${media.videoHeight}` : null;
+    line.textContent = [size, time, formatBytes(file.size)].filter(Boolean).join(' · ');
+  });
+  return line;
 }
 
 /** File picker with drag and drop. `spec`: { accept, multiple, preview }. */
@@ -277,6 +289,7 @@ export function fileZone(spec, onChange) {
       const el = isPdf(files[0]) ? pdfPreview(files[0], spec.pick) : mediaEl(files[0].type, previewUrl);
       if (el) preview.append(el);
       else clearPreview();
+      if (el?.tagName === 'VIDEO' || el?.tagName === 'AUDIO') preview.append(mediaFacts(el, files[0]));
       // Tools that pick a moment or a part of a video or audio get a timeline under the player.
       if (spec.timeline && (el?.tagName === 'VIDEO' || el?.tagName === 'AUDIO')) preview.append(spec.timeline(el));
     }
