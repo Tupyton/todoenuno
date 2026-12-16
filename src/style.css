@@ -17,6 +17,11 @@
   --radius-sm: 6px;
   --mono: ui-monospace, 'SFMono-Regular', 'Cascadia Code', Menlo, Consolas, monospace;
   --cat: var(--text);
+  /* Logo (index.html, public/favicon.svg): the tile is the ink colour, the arcs category colours that stand out on it. */
+  --logo-a: #e2805c;
+  --logo-b: #68a6e8;
+  --logo-c: #e0a84c;
+  --logo-d: #7cc474;
   font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
@@ -47,6 +52,10 @@
     --primary-text: #121211;
     --accent: #e06348;
     --error: #f97066;
+    --logo-a: #a64424;
+    --logo-b: #2b6cb0;
+    --logo-c: #a86b14;
+    --logo-d: #3a7534;
   }
 
   :root:not([data-theme='light']) [data-cat='descargas'] { --cat: #68a6e8; }
@@ -74,6 +83,10 @@
   --primary-text: #121211;
   --accent: #e06348;
   --error: #f97066;
+  --logo-a: #a64424;
+  --logo-b: #2b6cb0;
+  --logo-c: #a86b14;
+  --logo-d: #3a7534;
 }
 
 :root[data-theme='dark'] [data-cat='descargas'] { --cat: #68a6e8; }
@@ -135,9 +148,23 @@ header.site {
   text-decoration: none;
 }
 
-.brand img {
+.brand .logo {
   display: block;
+  flex: none;
 }
+
+.logo .tile {
+  fill: var(--primary);
+}
+
+.logo .one {
+  fill: var(--primary-text);
+}
+
+.logo .a { stroke: var(--logo-a); }
+.logo .b { stroke: var(--logo-b); }
+.logo .c { stroke: var(--logo-c); }
+.logo .d { stroke: var(--logo-d); }
 
 .brand b {
   font-weight: 700;

@@ -5,7 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="Herramientas de imagen, PDF, video, audio y texto que funcionan en tu navegador, sin subir archivos." />
     <meta name="author" content="Javier Stiven Martínez Cáceres" />
-    <meta name="theme-color" content="#181816" />
+    <!-- The header's colour (--surface), light or dark; src/main.js keeps it with the theme chosen in the app. -->
+    <meta name="theme-color" content="#ffffff" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icon-180.png" />
@@ -21,7 +22,17 @@
   <body>
     <header class="site">
       <a class="brand" href="#/">
-        <img src="/favicon.svg" alt="" width="32" height="32" />
+        <!-- The logo of public/favicon.svg, inline so its colours follow the theme chosen in the app. -->
+        <svg class="logo" viewBox="0 0 64 64" width="32" height="32" aria-hidden="true">
+          <rect class="tile" width="64" height="64" rx="15" />
+          <g fill="none" stroke-width="6.5" stroke-linecap="round" stroke-dasharray="21 98.38">
+            <circle class="a" cx="32" cy="32" r="19" transform="rotate(-80 32 32)" />
+            <circle class="b" cx="32" cy="32" r="19" transform="rotate(10 32 32)" />
+            <circle class="c" cx="32" cy="32" r="19" transform="rotate(100 32 32)" />
+            <circle class="d" cx="32" cy="32" r="19" transform="rotate(190 32 32)" />
+          </g>
+          <path class="one" d="M35.6 21.5v21h-5.4V28.4l-4 2.3v-5.5l6.2-3.7z" />
+        </svg>
         <span>Todo<b>EnUno</b></span>
       </a>
       <button type="button" id="theme" class="icon-btn" aria-label="Cambiar entre tema claro y oscuro"></button>

@@ -200,7 +200,13 @@ function themeToggle() {
   const button = document.getElementById('theme');
   const root = document.documentElement;
   const isDark = () => (root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches);
-  const paint = () => button.replaceChildren(uiIcon(isDark() ? 'sun' : 'moon'));
+  const bar = document.querySelector('meta[name="theme-color"]');
+  // The browser's bar on phones takes the header's colour (--surface in style.css).
+  const paint = () => {
+    button.replaceChildren(uiIcon(isDark() ? 'sun' : 'moon'));
+    bar.content = isDark() ? '#1a1a18' : '#ffffff';
+  };
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', paint);
   button.addEventListener('click', () => {
     root.dataset.theme = isDark() ? 'light' : 'dark';
     saveTheme(root.dataset.theme);
