@@ -38,13 +38,13 @@ export function drawn(img, width = img.naturalWidth, height = img.naturalHeight,
   return canvas;
 }
 
-/** Encodes a canvas. JPEG has no transparency, so it gets a white background. */
-export function encode(canvas, type = 'image/png', quality) {
+/** Encodes a canvas. JPEG has no transparency, so it gets a background (white unless given). */
+export function encode(canvas, type = 'image/png', quality, background = '#ffffff') {
   let source = canvas;
   if (type === 'image/jpeg') {
     source = makeCanvas(canvas.width, canvas.height);
     const ctx = source.getContext('2d');
-    ctx.fillStyle = '#fff';
+    ctx.fillStyle = background;
     ctx.fillRect(0, 0, source.width, source.height);
     ctx.drawImage(canvas, 0, 0);
   }

@@ -1,6 +1,7 @@
 import { ANDROID } from './env.js';
 import { canShare, saveFile, shareFile } from './lib/platform.js';
 import { draft, newId, reloadForUpdate } from './lib/session.js';
+import { livePreview } from './lib/live-preview.js';
 import { timeline } from './lib/timeline.js';
 import { h, formatBytes, clamp, base, ext } from './ui.js';
 
@@ -616,6 +617,7 @@ function buildTool(tool, root, store, saved) {
   };
   const onInput = () => {
     showFields();
+    live?.update(zone?.files || [], values);
     persist();
     if (tool.live) run();
   };
@@ -634,7 +636,9 @@ function buildTool(tool, root, store, saved) {
   const panel = tool.panel?.({ values, control: inputOf });
   const timelineFor =
     tool.timeline && ((media) => timeline(media, Object.fromEntries(Object.entries(tool.timeline).map(([role, key]) => [role, inputOf(key)]))));
-  const zone = tool.files && fileZone({ ...tool.files, timeline: timelineFor }, onInput);
+  // `tool.preview`: the result drawn as options change (lib/live-preview.js), next to the original.
+  const live = tool.preview && livePreview(tool.run, tool.preview);
+  const zone = tool.files && fileZone({ ...tool.files, timeline: timelineFor, ...(live && { preview: false }) }, onInput);
   const textIn =
     tool.text &&
     h('textarea', {
@@ -729,6 +733,7 @@ function buildTool(tool, root, store, saved) {
       textIn,
       fields.length > 0 && h('div', { class: 'fields' }, fields),
       panel,
+      live?.el,
       tool.note && h('p', { class: 'note' }, tool.note),
       folderButton ? h('div', { class: 'result-row' }, button, folderButton) : button,
       bar,
@@ -777,6 +782,7 @@ function buildTool(tool, root, store, saved) {
     alive = false;
     token++;
     out.clear();
+    live?.destroy();
     zone?.destroy();
   };
 }
